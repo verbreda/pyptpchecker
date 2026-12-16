@@ -1,0 +1,493 @@
+# pyptpchecker
+
+`pyptpchecker` is a small Python command-line tool that inspects **layer-2
+PTP** traffic using **libpcap**. It reads a capture file or captures live on
+an interface, parses every gPTP / IEEE 1588-2008 message, and prints each
+`clockIdentity` it sees together with TX/RX counts and the last sequence
+number for every PTP message type.  Sync/Follow_Up and Pdelay
+request/response sequences, two-step follow-up timing and transmission
+intervals are validated as well.
+
+```
+Clock identity: 00:1b:21:ff:fe:aa:bb:cc
+  Message type             TX    RX  Last TX seq
+  ----------------------------------------------
+  Sync                     20     0           19
+  Follow_Up                20     0           19
+  Delay_Req                 0     3            -
+  Delay_Resp                3     0            2
+  Pdelay_Req                3     3            2
+  Pdelay_Resp               3     3            2
+  Pdelay_Resp_Follow_Up     3     3            2
+  Announce                  4     0            3
+  ----------------------------------------------
+  Total                    56    12
+  Header fields: OK (majorSdoId 0, versionPTP 2, minorVersionPtp 0, domainNumber 0)
+  Sync sequence: OK (20 Sync, 20 Follow_Up)
+  Sync timing: OK (19 intervals at ~0.125 s, 20 two-step Sync, 20 Follow_Up)
+  Sync Follow_Up time: OK (19 intervals at ~0.125 s)
+  Pdelay sequence: OK (3 requests, 3 responses, 3 follow-ups)
+  Pdelay timing: OK (2 intervals at ~1.000 s, 3 two-step Pdelay_Resp, 3 Follow_Up)
+  Pdelay_Resp requestReceipt: OK (2 intervals at ~1.000 s)
+  Pdelay_Resp_Follow_Up responseOrigin: OK (2 intervals at ~1.000 s)
+
+Clock identity: 00:1b:21:ff:fe:dd:ee:ff
+  Message type             TX    RX  Last TX seq
+  ----------------------------------------------
+  Sync                      0     4            -
+  ...
+```
+
+## Features
+
+- Live capture on any libpcap interface (`-i eth0`) or offline reading of
+  `.pcap` / `.pcapng` files (`-r capture.pcapng`).
+- Pure Python `ctypes` binding to libpcap — no `scapy`, `dpkt`, or
+  `python-libpcap` dependency.
+- Parses the PTP common header and reports all ten standard message types:
+  Sync, Follow_Up, Delay_Req, Delay_Resp, Pdelay_Req, Pdelay_Resp,
+  Pdelay_Resp_Follow_Up, Announce, Signaling and Management (plus reserved
+  types).
+- Handles Ethernet, Linux cooked captures (`SLL` and `SLL2`, as produced by
+  `tcpdump -i any`) and up to three 802.1Q / 802.1ad VLAN tags.
+- Per-clock TX/RX counters, last sequence numbers, common-header field
+  consistency, Sync/Follow_Up and Pdelay sequence validation, two-step
+  follow-up timing checks, transmission interval checks, Sync Follow_Up and
+  Pdelay response timestamp progression checks, PTP domain filtering, live
+  table refresh, a JSON output mode, and a sample capture for a quick test
+  drive.
+- Sequence, interval and timestamp checks are evaluated per port while results
+  are displayed per clock identity.
+- Configurable Sync/Pdelay intervals, follow-up timeout and tolerance, plus a
+  `--strict` mode for CI/automation.
+- Installs a PTP-only BPF kernel filter for live capture so unrelated
+  traffic is discarded early.
+
+## Supported scope
+
+Only **PTPv2 over Ethernet layer 2** using the **peer-delay (Pdelay)**
+mechanism is validated, including **802.1AS/gPTP**.  PTP over UDP and
+end-to-end Delay_Req/Delay_Resp validation are outside the supported scope.
+
+## Requirements
+
+- Python 3.9 or newer
+- libpcap
+
+```sh
+# Debian / Ubuntu
+sudo apt install libpcap0.8
+
+# Fedora / RHEL
+sudo dnf install libpcap
+
+# macOS
+# libpcap ships with the OS
+```
+
+Live capture normally requires root or `CAP_NET_RAW`.  Reading capture files
+does not.
+
+## Installation
+
+From this directory:
+
+```sh
+python3 -m pip install .
+# or, for development:
+python3 -m pip install -e .
+```
+
+This installs the `pyptpchecker` command. You can also run it without
+installing anything:
+
+```sh
+python3 -m pyptpchecker --help
+```
+
+## Usage
+
+List capture interfaces:
+
+```sh
+pyptpchecker -l
+```
+
+Capture live on an interface (Ctrl-C to stop and print the final table):
+
+```sh
+sudo pyptpchecker -i eth0
+```
+
+Read a capture file:
+
+```sh
+pyptpchecker -r capture.pcapng
+```
+
+Try the sample capture in this repository:
+
+```sh
+pyptpchecker -r samples/gptp-sample.pcap
+```
+
+Only count PTP domain 0 and emit JSON:
+
+```sh
+pyptpchecker -r capture.pcap --domain 0 --json
+```
+
+Stop after 100 PTP messages:
+
+```sh
+pyptpchecker -i enp3s0 --count 100
+```
+
+Use a custom BPF filter (it replaces the default PTP-only live filter; the
+parser still ignores non-PTP frames):
+
+```sh
+pyptpchecker -i eth0 --filter "ether proto 0x88f7"
+```
+
+### Options
+
+```
+-i, --interface IFACE   live capture on IFACE
+-r, --read FILE         read a pcap/pcapng file
+-l, --list-interfaces   list capture interfaces and exit
+-c, --count N           stop after N counted PTP messages (0 = unlimited)
+-d, --domain DOMAIN     only count this PTP domain (repeatable / comma separated)
+-f, --filter EXPR       custom BPF capture filter
+    --snaplen N         live capture snapshot length (default 65535)
+    --no-promisc        do not enable promiscuous mode
+    --timeout MS        live read timeout in milliseconds (default 500)
+    --interval SECONDS  live display refresh interval (default 1.0; 0 = off)
+    --sync-interval S   expected Sync interval in seconds (default 0.125)
+    --pdelay-interval S expected Pdelay_Req interval in seconds (default 1.0)
+    --follow-up-timeout MS  two-step Follow_Up timeout (default 10 ms)
+    --tolerance PCT     timing deviation tolerance (default 25%)
+    --strict            exit with status 1 if any check fails
+-j, --json              machine readable JSON output
+    --no-color          disable ANSI colors
+-q, --quiet             omit banner, source and summary lines
+-V, --version           show version
+```
+
+For live captures, the table refreshes every second when stdout is a
+terminal.  When output is redirected, the table is printed once when the
+capture stops.  The default kernel filter covers untagged and VLAN-tagged
+PTP on Ethernet, SLL and SLL2 link types; if it cannot be installed,
+`pyptpchecker` warns and captures all traffic instead.
+
+## How TX and RX are counted
+
+- **TX** for a clock identity is exact: it counts messages whose PTP
+  `sourcePortIdentity.clockIdentity` equals that clock.
+- **RX** is inferred: a clock receives every message of a given type that
+  was sent by *another* clock identity seen in the same capture.  On a
+  shared PTP segment or a mirror port this is the expected behavior and
+  needs no knowledge of which clock is local.  On a multi-hop capture with
+  more than two clocks, RX counts may include messages that a particular
+  clock did not actually receive.
+
+Only PTPv2 (gPTP / IEEE 1588-2008) frames are counted.  PTPv1 or other
+versions are tallied separately and shown as `non-v2` in the summary.
+PTP over UDP (ports 319/320) is intentionally not parsed: this tool focuses
+on PTP frames carried directly in Ethernet frames with EtherType `0x88F7`.
+Only message types observed at least once are listed in the table; message
+types with no traffic are omitted.
+
+## Header field consistency
+
+For each clock identity, all parsed PTP messages in the analyzed domain(s)
+must use the same common-header values:
+
+- `majorSdoId` (high nibble of the first header octet)
+- `versionPTP` (low nibble of the second header octet)
+- `minorVersionPtp` (high nibble of the second header octet)
+- `domainNumber`
+
+The first message from the clock sets the baseline.  A mismatch is reported
+once per field, with the baseline and the first differing value:
+
+```
+  Header fields: FAILED (2 inconsistencies; majorSdoId 1, versionPTP 2, minorVersionPtp 0, domainNumber 0)
+    majorSdoId: expected 1, got 0
+    domainNumber: expected 0, got 1
+```
+
+Non-PTPv2 messages are still used for this consistency check even though they
+are otherwise excluded from the message counts.  If a clock legitimately
+participates in several PTP domains, use `--domain` to select one domain, or
+the differing `domainNumber` values will be reported as inconsistent.
+
+## Sequence validation
+
+The `Last TX seq` column shows the most recent `sequenceId` sent by that
+clock identity for each message type (also available as `last_sequence` in
+JSON). Sequence numbers are 16-bit and wrap from 65535 to 0.
+
+### Sync and Follow_Up
+
+For every clock identity that transmits Sync messages:
+
+- Each `Sync` sequence number must be the previous `Sync` sequence number
+  plus one (modulo 65536).
+- Each `Follow_Up` sent by that same clock identity must carry the sequence
+  number of an outstanding `Sync`.  Syncs are matched against a recent
+  request queue, so batched or slightly reordered exchanges are handled
+  correctly.
+
+Results appear below the clock's table:
+
+```
+  Sync sequence: OK (55 Sync, 55 Follow_Up)
+```
+
+or, when a check fails:
+
+```
+  Sync sequence: FAILED (2 errors; 2 Sync, 2 Follow_Up)
+    Sync: expected 11, got 12
+    Follow_Up: expected 12, got 11
+```
+
+A one-step Sync with no Follow_Up is not considered an error.  A Follow_Up
+whose Sync was not seen in the capture is counted as an *unmatched*
+Follow_Up rather than a sequence error, since a partial capture cannot be
+checked.
+
+### Pdelay
+
+For every clock identity that transmits Pdelay requests:
+
+- Each `Pdelay_Req` sequence number must be the previous `Pdelay_Req`
+  sequence number plus one (modulo 65536).
+- `Pdelay_Resp` and `Pdelay_Resp_Follow_Up` bodies carry the requester in
+  `requestingPortIdentity`.  Each response observed for that requester must
+  have the sequence number of an outstanding `Pdelay_Req` from that clock.
+  Responses are matched against the recent request queue, so batched or
+  slightly reordered exchanges are handled correctly.
+
+Results appear below the clock's table:
+
+```
+  Pdelay sequence: OK (6 requests, 6 responses, 6 follow-ups)
+```
+
+or, when a check fails:
+
+```
+  Pdelay sequence: FAILED (2 errors; 6 requests, 6 responses, 6 follow-ups)
+    Pdelay_Req: expected 17531, got 17533
+    Pdelay_Resp: expected 17533, got 17532
+```
+
+A response whose requester has no observed `Pdelay_Req` in the capture is
+counted as an *unmatched* response rather than a sequence error, since a
+partial capture cannot be checked.  A response or follow-up with a truncated
+Pdelay body is counted as *unparsed*.  Both counters are included in the JSON
+output.
+
+Checks are evaluated per `(clockIdentity, portNumber)` and displayed per
+clock identity.  Use `--domain` to isolate a multi-domain clock; otherwise
+differing `domainNumber` values are reported as a header inconsistency.
+
+## Timing checks
+
+`pyptpchecker` also validates the timing of two-step messages and the nominal
+transmission cadence:
+
+- If the **two-step flag** (bit 1 of `flagField[0]`, `0x0200` in the
+  16-bit flag field) is set in a `Sync`, a `Follow_Up` from the same clock
+  identity and port with the same sequence number must be transmitted within
+  the **follow-up timeout** (10 ms by default).
+- If the two-step flag is set in a `Pdelay_Resp`, a
+  `Pdelay_Resp_Follow_Up` from the same clock identity and port with the same
+  sequence number must be transmitted within the follow-up timeout.
+- `Sync` messages from a port are expected approximately every
+  **0.125 s** (configurable).
+- `Pdelay_Req` messages from a port are expected approximately
+  every **1.000 s** (configurable).
+- For each clock identity and port, the `preciseOriginTimestamp` field in
+  subsequent Sync `Follow_Up` messages must increase by approximately
+  **0.125 s**.  (In Sync Follow_Ups this field is `preciseOriginTimestamp`;
+  the Pdelay equivalent is `responseOriginTimestamp`.)
+- For each clock identity and port, the `requestReceiptTimestamp` field in
+  subsequent `Pdelay_Resp` messages must increase by approximately
+  **1.000 s**.
+- For each clock identity and port, the `responseOriginTimestamp` field in
+  subsequent `Pdelay_Resp_Follow_Up` messages must increase by
+  approximately **1.000 s**.  (This is the field referred to as
+  `requestOriginTimestamp` in some descriptions.)
+
+The interval checks and timestamp progression checks use a tolerance of
+**±25%** by default (configurable with `--tolerance`).  Intervals outside the
+tolerance are reported, as are two-step responses whose follow-up arrives late
+or not at all.  A missing follow-up is reported once at least the configured
+follow-up timeout has elapsed after the response; a capture that ends too soon
+leaves it unverified.
+
+Example timing output:
+
+```
+  Sync timing: OK (19 intervals at ~0.125 s, 20 two-step Sync, 20 Follow_Up)
+  Sync Follow_Up time: OK (19 intervals at ~0.125 s)
+  Pdelay timing: OK (2 intervals at ~1.000 s, 3 two-step Pdelay_Resp, 3 Follow_Up)
+  Pdelay_Resp requestReceipt: OK (2 intervals at ~1.000 s)
+  Pdelay_Resp_Follow_Up responseOrigin: OK (2 intervals at ~1.000 s)
+```
+
+or, on failure:
+
+```
+  Sync timing: FAILED (3 errors; 1 interval at ~0.125 s, 2 two-step Sync, 1 Follow_Up)
+    Sync two-step Follow_Up seq 0: arrived after 20.0 ms (limit 10 ms)
+    Sync interval: expected ~0.125 s +/-25%, got 0.250 s
+    Sync two-step Follow_Up seq 1: missing within 10 ms
+  Sync Follow_Up time: FAILED (1 error; 1 interval at ~0.125 s)
+    Sync Follow_Up preciseOriginTimestamp seq 1: expected ~0.125 s +/-25%, got 0.250 s
+  Pdelay_Resp requestReceipt: FAILED (1 error; 1 interval at ~1.000 s)
+    Pdelay_Resp requestReceiptTimestamp seq 1: expected ~1.000 s +/-25%, got 1.500 s
+```
+
+These results are also available in JSON as `sync_timing`,
+`sync_follow_up_time`, `pdelay_timing`, `pdelay_request_receipt_time` and
+`pdelay_response_origin_time` at both the capture and clock level.
+
+The nominal intervals, follow-up timeout and tolerance can be overridden with
+`--sync-interval`, `--pdelay-interval`, `--follow-up-timeout` and
+`--tolerance`.
+
+## Per-port validation and protocol checks
+
+Sequence, interval, two-step and timestamp-progression checks are evaluated
+per `(clockIdentity, portNumber)`.  Results are still displayed per clock
+identity, and error messages include the relevant port number.
+
+- `Pdelay_Resp` and `Pdelay_Resp_Follow_Up` are matched using the full
+  `requestingPortIdentity` (clock identity **and** port number), not only the
+  requester clock identity.
+- The first responder seen for a requester port is remembered as its expected
+  Pdelay peer.  Responses from a different clock/port are reported as a peer
+  mismatch.
+- A follow-up must be transmitted by the same clock and port as its
+  corresponding response.
+- A follow-up for a one-step Sync or one-step Pdelay response is reported as
+  unexpected.
+- For two-step Pdelay exchanges, `responseOriginTimestamp` must not be later
+  than `requestReceiptTimestamp` by more than the follow-up timeout.
+
+These semantic failures are shown as `Sync protocol` / `Pdelay protocol` lines
+and exposed as `sync_protocol` / `pdelay_protocol` in JSON.
+
+## Strict mode
+
+Use `--strict` to make the process exit with status 1 when any check fails.
+The JSON output always contains an overall `"result": "pass" | "fail"` field
+and an `error_count`.  Without `--strict`, the exit status remains 0 so that
+capture statistics can still be collected by scripts.
+
+## JSON output
+
+`--json` prints a single document with capture metadata and one entry per
+clock identity:
+
+```json
+{
+  "tool": "pyptpchecker",
+  "version": "0.1.0",
+  "libpcap": "libpcap version ...",
+  "result": "pass",
+  "error_count": 0,
+  "source": {"kind": "file", "path": "capture.pcap", "linktype": 1,
+             "datalink": "EN10MB", "filter": null},
+  "capture": {"frames": 69, "ptp_messages": 68, "non_ptp_frames": 1,
+              "malformed": 0, "clock_identities": 2, "...": "..."},
+  "pdelay_sequence": {"requests": 6, "responses": 6, "follow_ups": 6,
+                      "errors": 0, "unmatched_responses": 0,
+                      "unmatched_follow_ups": 0, "unparsed": 0},
+  "sync_sequence": {"syncs": 20, "follow_ups": 20, "errors": 0,
+                    "unmatched_follow_ups": 0},
+  "sync_timing": {"intervals": 19, "interval_target": 0.125,
+                  "two_step_syncs": 20, "two_step_follow_ups": 20,
+                  "errors": 0},
+  "sync_follow_up_time": {"intervals": 19, "interval_target": 0.125,
+                          "errors": 0},
+  "pdelay_timing": {"intervals": 4, "interval_target": 1.0,
+                    "two_step_responses": 6, "two_step_follow_ups": 6,
+                    "errors": 0},
+  "pdelay_request_receipt_time": {"intervals": 4,
+                                  "interval_target": 1.0, "errors": 0},
+  "pdelay_response_origin_time": {"intervals": 4,
+                                  "interval_target": 1.0, "errors": 0},
+  "header_fields": {"inconsistent_clocks": 0, "mismatches": 0},
+  "sync_protocol": {"errors": 0},
+  "pdelay_protocol": {"errors": 0},
+  "clocks": [
+    {
+      "clock_identity": "00:1b:21:ff:fe:aa:bb:cc",
+      "domains": [0],
+      "ports": [1],
+      "last_sequence": {"Sync": 19, "Follow_Up": 19, "Pdelay_Resp": 2},
+      "sync_sequence": {"syncs": 20, "follow_ups": 20, "errors": []},
+      "sync_timing": {"intervals": 19, "interval_target": 0.125,
+                      "two_step_syncs": 20, "two_step_follow_ups": 20,
+                      "errors": []},
+      "sync_follow_up_time": {"intervals": 19, "interval_target": 0.125,
+                              "errors": []},
+      "pdelay_sequence": {"requests": 3, "responses": 3,
+                          "follow_ups": 3, "errors": []},
+      "pdelay_timing": {"intervals": 2, "interval_target": 1.0,
+                        "two_step_responses": 3,
+                        "two_step_follow_ups": 3, "errors": []},
+      "pdelay_request_receipt_time": {"intervals": 2,
+                                      "interval_target": 1.0,
+                                      "errors": []},
+      "pdelay_response_origin_time": {"intervals": 2,
+                                      "interval_target": 1.0,
+                                      "errors": []},
+      "header_fields": {"major_sdo_id": 0,
+                        "minor_version_ptp": 0,
+                        "domain_number": 0,
+                        "version_ptp": 2,
+                        "messages": 56,
+                        "consistent": true,
+                        "mismatches": []},
+      "messages": [
+        {"type": 0, "name": "Sync", "tx": 20, "rx": 0}
+      ],
+      "totals": {"tx": 56, "rx": 12}
+    }
+  ]
+}
+```
+
+## Development
+
+Run the test suite (standard library `unittest`, no extra dependencies):
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+Regenerate the sample capture:
+
+```sh
+python3 tools/make_sample_pcap.py
+```
+
+The code is organised as:
+
+| File | Purpose |
+| --- | --- |
+| `pyptpchecker/pcap.py` | ctypes binding for libpcap |
+| `pyptpchecker/ptp.py` | L2/VLAN parsing, PTP header parsing, statistics |
+| `pyptpchecker/render.py` | terminal table and JSON rendering |
+| `pyptpchecker/cli.py` | argument parsing, live/offline capture loops |
+| `tests/` | parser, pcap, filter and CLI tests |
+
+## License
+
+MIT

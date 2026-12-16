@@ -1,0 +1,945 @@
+"""Terminal and JSON rendering for pyptpchecker."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Optional
+
+from . import __version__
+from .ptp import (
+    ProtocolError,
+    PtpStats,
+    SequenceError,
+    TimingError,
+    format_clock_identity,
+    message_type_name,
+    ordered_message_types,
+)
+
+RESET = "\x1b[0m"
+
+
+def _counted(count: int, singular: str, plural: Optional[str] = None) -> str:
+    noun = singular if count == 1 else (plural or singular + "s")
+    return f"{count} {noun}"
+
+
+def _sequence_error_lines(
+    errors: List[SequenceError], pal: "Palette"
+) -> List[str]:
+    lines = []
+    for error in errors[:5]:
+        lines.append(pal.dim("    " + error.describe()))
+    if len(errors) > 5:
+        lines.append(
+            pal.dim(
+                f"    ... and "
+                f"{_counted(len(errors) - 5, 'more error')}"
+            )
+        )
+    return lines
+
+
+def _timing_error_lines(
+    errors: List[TimingError], pal: "Palette"
+) -> List[str]:
+    lines = []
+    for error in errors[:5]:
+        lines.append(pal.dim("    " + error.describe()))
+    if len(errors) > 5:
+        lines.append(
+            pal.dim(
+                f"    ... and "
+                f"{_counted(len(errors) - 5, 'more error')}"
+            )
+        )
+    return lines
+
+
+def _protocol_error_lines(
+    errors: List[ProtocolError], pal: "Palette"
+) -> List[str]:
+    lines = []
+    for error in errors[:5]:
+        lines.append(pal.dim("    " + error.describe()))
+    if len(errors) > 5:
+        lines.append(
+            pal.dim(
+                f"    ... and "
+                f"{_counted(len(errors) - 5, 'more error')}"
+            )
+        )
+    return lines
+
+
+class Palette:
+    """Tiny ANSI helper; all methods are no-ops when disabled."""
+
+    def __init__(self, enabled: bool = False) -> None:
+        self.enabled = enabled
+
+    def _wrap(self, code: str, text: str) -> str:
+        if not self.enabled or not text:
+            return text
+        return f"\x1b[{code}m{text}{RESET}"
+
+    def bold(self, text: str) -> str:
+        return self._wrap("1", text)
+
+    def dim(self, text: str) -> str:
+        return self._wrap("2", text)
+
+    def cyan(self, text: str) -> str:
+        return self._wrap("36", text)
+
+    def green(self, text: str) -> str:
+        return self._wrap("32", text)
+
+    def red(self, text: str) -> str:
+        return self._wrap("31", text)
+
+
+def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
+    """Render the per-clock, per-message-type TX/RX table."""
+
+    pal = palette or Palette(False)
+
+    if not stats.clocks:
+        return pal.dim("No layer-2 PTPv2 packets found.")
+
+    message_types = stats.message_types()
+    type_width = max(
+        len("Message type"),
+        max((len(message_type_name(mtype)) for mtype in message_types), default=0),
+    )
+    number_width = max(4, len(f"{stats.ptp_messages:,}"))
+    sequence_width = 11
+
+    header = (
+        f"  {'Message type':<{type_width}}"
+        f"  {'TX':>{number_width}}"
+        f"  {'RX':>{number_width}}"
+        f"  {'Last TX seq':>{sequence_width}}"
+    )
+    rule = "  " + "-" * (len(header) - 2)
+
+    lines: List[str] = []
+    for clock in stats.clocks.values():
+        label = f"Clock identity: {pal.cyan(clock.name)}"
+        details = []
+        if len(clock.domains) > 1:
+            domains = ", ".join(str(d) for d in sorted(clock.domains))
+            details.append("domains " + domains)
+        if len(clock.ports) > 1:
+            ports = ", ".join(str(p) for p in sorted(clock.ports))
+            details.append("ports " + ports)
+        if details:
+            label += "  " + pal.dim("(" + "; ".join(details) + ")")
+
+        lines.append(label)
+        lines.append(header)
+        lines.append(rule)
+
+        for mtype in message_types:
+            tx = clock.tx.get(mtype, 0)
+            rx = stats.rx_count(clock, mtype)
+            if tx == 0 and rx == 0:
+                continue
+            sequence = clock.last_sequence.get(mtype)
+            sequence_text = str(sequence) if sequence is not None else "-"
+            lines.append(
+                f"  {message_type_name(mtype):<{type_width}}"
+                f"  {tx:>{number_width},}"
+                f"  {rx:>{number_width},}"
+                f"  {sequence_text:>{sequence_width}}"
+            )
+
+        lines.append(rule)
+        total = (
+            f"  {'Total':<{type_width}}"
+            f"  {clock.total_tx:>{number_width},}"
+            f"  {stats.rx_total(clock):>{number_width},}"
+            f"  {'':>{sequence_width}}"
+        )
+        lines.append(pal.bold(total.rstrip()))
+
+        header_state = stats.header_fields.get(
+            clock.clock_identity
+        )
+        if header_state is not None:
+            baseline = (
+                f"majorSdoId {header_state.major_sdo_id}, "
+                f"versionPTP {header_state.version_ptp}, "
+                f"minorVersionPtp {header_state.minor_version_ptp}, "
+                f"domainNumber {header_state.domain_number}"
+            )
+            if header_state.mismatches:
+                count = _counted(
+                    len(header_state.mismatches),
+                    "inconsistency",
+                    "inconsistencies",
+                )
+                lines.append(
+                    pal.red(
+                        f"  Header fields: FAILED "
+                        f"({count}; {baseline})"
+                    )
+                )
+                for mismatch in header_state.mismatches:
+                    lines.append(
+                        pal.dim("    " + mismatch.describe())
+                    )
+            else:
+                lines.append(
+                    pal.green(f"  Header fields: OK ({baseline})")
+                )
+
+        sync_state = stats.sync.get(clock.clock_identity)
+        if sync_state is not None and sync_state.syncs:
+            counts = (
+                f"{sync_state.syncs} Sync, "
+                f"{sync_state.followups} Follow_Up"
+            )
+            if sync_state.errors:
+                lines.append(
+                    pal.red(
+                        f"  Sync sequence: FAILED "
+                        f"({_counted(len(sync_state.errors), 'error')}; "
+                        f"{counts})"
+                    )
+                )
+                lines.extend(
+                    _sequence_error_lines(sync_state.errors, pal)
+                )
+            elif sync_state.followups == 0:
+                lines.append(
+                    pal.green(
+                        f"  Sync sequence: OK ({counts}; no Follow_Up seen)"
+                    )
+                )
+            else:
+                lines.append(
+                    pal.green(f"  Sync sequence: OK ({counts})")
+                )
+
+        if sync_state is not None and (
+            sync_state.interval_checks
+            or sync_state.two_step_syncs
+            or sync_state.origin_interval_checks
+            or sync_state.timing_errors
+        ):
+            sync_wire_errors = [
+                error
+                for error in sync_state.timing_errors
+                if error.kind != "sync_follow_up_origin"
+            ]
+            sync_origin_errors = [
+                error
+                for error in sync_state.timing_errors
+                if error.kind == "sync_follow_up_origin"
+            ]
+            parts = []
+            if sync_state.interval_checks:
+                parts.append(
+                    f"{_counted(sync_state.interval_checks, 'interval')} "
+                    f"at ~{stats.sync_interval:.3f} s"
+                )
+            if sync_state.two_step_syncs:
+                parts.append(
+                    f"{sync_state.two_step_syncs} two-step Sync, "
+                    f"{sync_state.two_step_followups} Follow_Up"
+                )
+            details = ", ".join(parts)
+            if sync_wire_errors:
+                lines.append(
+                    pal.red(
+                        f"  Sync timing: FAILED "
+                        f"({_counted(len(sync_wire_errors), 'error')}"
+                        f"{'; ' + details if details else ''})"
+                    )
+                )
+                lines.extend(
+                    _timing_error_lines(sync_wire_errors, pal)
+                )
+            elif details:
+                lines.append(
+                    pal.green(f"  Sync timing: OK ({details})")
+                )
+
+            if (
+                sync_state.origin_interval_checks
+                or sync_origin_errors
+            ):
+                origin_details = (
+                    f"{_counted(sync_state.origin_interval_checks, 'interval')} "
+                    f"at ~{stats.sync_interval:.3f} s"
+                )
+                if sync_origin_errors:
+                    lines.append(
+                        pal.red(
+                            f"  Sync Follow_Up time: FAILED "
+                            f"({_counted(len(sync_origin_errors), 'error')}; "
+                            f"{origin_details})"
+                        )
+                    )
+                    lines.extend(
+                        _timing_error_lines(sync_origin_errors, pal)
+                    )
+                else:
+                    lines.append(
+                        pal.green(
+                            f"  Sync Follow_Up time: OK ({origin_details})"
+                        )
+                    )
+
+        if sync_state is not None and sync_state.protocol_errors:
+            lines.append(
+                pal.red(
+                    f"  Sync protocol: FAILED "
+                    f"({_counted(len(sync_state.protocol_errors), 'error')})"
+                )
+            )
+            lines.extend(
+                _protocol_error_lines(
+                    sync_state.protocol_errors, pal
+                )
+            )
+
+        pdelay = stats.pdelay.get(clock.clock_identity)
+        pdelay_two_step = stats.pdelay_two_step.get(
+            clock.clock_identity
+        )
+        pdelay_timestamps = stats.pdelay_timestamps.get(
+            clock.clock_identity
+        )
+        if pdelay is not None and pdelay.requests:
+            counts = (
+                f"{_counted(pdelay.requests, 'request')}, "
+                f"{_counted(pdelay.responses, 'response')}, "
+                f"{_counted(pdelay.followups, 'follow-up')}"
+            )
+            if pdelay.errors:
+                lines.append(
+                    pal.red(
+                        f"  Pdelay sequence: FAILED "
+                        f"({_counted(len(pdelay.errors), 'error')}; {counts})"
+                    )
+                )
+                lines.extend(_sequence_error_lines(pdelay.errors, pal))
+            elif pdelay.responses + pdelay.followups == 0:
+                lines.append(
+                    pal.dim(f"  Pdelay sequence: unverified ({counts})")
+                )
+            else:
+                lines.append(
+                    pal.green(f"  Pdelay sequence: OK ({counts})")
+                )
+
+        pdelay_interval_checks = (
+            pdelay.interval_checks if pdelay is not None else 0
+        )
+        pdelay_two_step_responses = (
+            pdelay_two_step.responses
+            if pdelay_two_step is not None
+            else 0
+        )
+        pdelay_two_step_followups = (
+            pdelay_two_step.followups
+            if pdelay_two_step is not None
+            else 0
+        )
+        pdelay_timing_errors: List[TimingError] = []
+        if pdelay is not None:
+            pdelay_timing_errors.extend(pdelay.timing_errors)
+        if pdelay_two_step is not None:
+            pdelay_timing_errors.extend(pdelay_two_step.errors)
+
+        if (
+            pdelay_interval_checks
+            or pdelay_two_step_responses
+            or pdelay_timing_errors
+        ):
+            parts = []
+            if pdelay_interval_checks:
+                parts.append(
+                    f"{_counted(pdelay_interval_checks, 'interval')} "
+                    f"at ~{stats.pdelay_interval:.3f} s"
+                )
+            if pdelay_two_step_responses:
+                parts.append(
+                    f"{pdelay_two_step_responses} two-step Pdelay_Resp, "
+                    f"{pdelay_two_step_followups} Follow_Up"
+                )
+            details = ", ".join(parts)
+            if pdelay_timing_errors:
+                lines.append(
+                    pal.red(
+                        f"  Pdelay timing: FAILED "
+                        f"({_counted(len(pdelay_timing_errors), 'error')}"
+                        f"{'; ' + details if details else ''})"
+                    )
+                )
+                lines.extend(
+                    _timing_error_lines(pdelay_timing_errors, pal)
+                )
+            else:
+                lines.append(
+                    pal.green(f"  Pdelay timing: OK ({details})")
+                )
+
+        if pdelay_timestamps is not None:
+            receipt_errors = [
+                error
+                for error in pdelay_timestamps.errors
+                if error.kind == "pdelay_request_receipt"
+            ]
+            origin_errors = [
+                error
+                for error in pdelay_timestamps.errors
+                if error.kind == "pdelay_response_origin"
+            ]
+
+            if (
+                pdelay_timestamps.request_receipt_checks
+                or receipt_errors
+            ):
+                receipt_details = (
+                    f"{_counted(pdelay_timestamps.request_receipt_checks, 'interval')} "
+                    f"at ~{stats.pdelay_interval:.3f} s"
+                )
+                if receipt_errors:
+                    lines.append(
+                        pal.red(
+                            f"  Pdelay_Resp requestReceipt: FAILED "
+                            f"({_counted(len(receipt_errors), 'error')}; "
+                            f"{receipt_details})"
+                        )
+                    )
+                    lines.extend(
+                        _timing_error_lines(receipt_errors, pal)
+                    )
+                else:
+                    lines.append(
+                        pal.green(
+                            f"  Pdelay_Resp requestReceipt: OK "
+                            f"({receipt_details})"
+                        )
+                    )
+
+            if (
+                pdelay_timestamps.response_origin_checks
+                or origin_errors
+            ):
+                origin_details = (
+                    f"{_counted(pdelay_timestamps.response_origin_checks, 'interval')} "
+                    f"at ~{stats.pdelay_interval:.3f} s"
+                )
+                if origin_errors:
+                    lines.append(
+                        pal.red(
+                            f"  Pdelay_Resp_Follow_Up responseOrigin: FAILED "
+                            f"({_counted(len(origin_errors), 'error')}; "
+                            f"{origin_details})"
+                        )
+                    )
+                    lines.extend(
+                        _timing_error_lines(origin_errors, pal)
+                    )
+                else:
+                    lines.append(
+                        pal.green(
+                            f"  Pdelay_Resp_Follow_Up responseOrigin: OK "
+                            f"({origin_details})"
+                        )
+                    )
+
+        if pdelay is not None and pdelay.protocol_errors:
+            lines.append(
+                pal.red(
+                    f"  Pdelay protocol: FAILED "
+                    f"({_counted(len(pdelay.protocol_errors), 'error')})"
+                )
+            )
+            lines.extend(
+                _protocol_error_lines(pdelay.protocol_errors, pal)
+            )
+
+        lines.append("")
+
+    return "\n".join(line.rstrip() for line in lines).rstrip()
+
+
+def format_summary(
+    stats: PtpStats,
+    elapsed: float,
+    *,
+    live: bool,
+    palette: Optional[Palette] = None,
+) -> str:
+    """One-line capture summary used below the table."""
+
+    pal = palette or Palette(False)
+
+    if live:
+        head = f"Captured for {elapsed:.1f} s"
+    else:
+        read_time = f"{elapsed:.3f}" if elapsed >= 0.001 else "<0.001"
+        head = f"Read {stats.frames:,} frames in {read_time} s"
+
+    clock_count = len(stats.clocks)
+    clocks = f"{clock_count:,} clock identit{'y' if clock_count == 1 else 'ies'}"
+    tail = f"{stats.ptp_messages:,} PTP messages from {clocks}"
+
+    details = []
+    if stats.non_ptp:
+        details.append(f"{stats.non_ptp:,} non-PTP")
+    if stats.malformed:
+        details.append(f"{stats.malformed:,} malformed")
+    if stats.unsupported_version:
+        details.append(f"{stats.unsupported_version:,} non-v2")
+    if stats.filtered_domain:
+        details.append(f"{stats.filtered_domain:,} other domain")
+    if stats.header_field_mismatch_count:
+        details.append(
+            _counted(
+                stats.header_field_mismatch_count,
+                "header field inconsistency",
+                "header field inconsistencies",
+            )
+        )
+    sync_activity = (
+        stats.sync_count
+        or stats.sync_interval_count
+        or stats.sync_two_step_count
+    )
+    if sync_activity:
+        errors = (
+            stats.sync_error_count
+            + stats.sync_timing_error_count
+            + stats.sync_origin_error_count
+            + stats.sync_protocol_error_count
+        )
+        if errors:
+            details.append(_counted(errors, "Sync check error"))
+        else:
+            details.append("Sync checks OK")
+    if stats.sync_unmatched_followups:
+        details.append(
+            _counted(stats.sync_unmatched_followups, "unmatched Follow_Up")
+        )
+    pdelay_activity = (
+        stats.pdelay_request_count
+        or stats.pdelay_interval_count
+        or stats.pdelay_two_step_count
+        or stats.pdelay_request_receipt_interval_count
+        or stats.pdelay_response_origin_interval_count
+        or stats.pdelay_timestamp_error_count
+        or stats.pdelay_protocol_error_count
+    )
+    if pdelay_activity:
+        errors = (
+            stats.pdelay_error_count
+            + stats.pdelay_timing_error_count
+            + stats.pdelay_timestamp_error_count
+            + stats.pdelay_protocol_error_count
+        )
+        if errors:
+            details.append(_counted(errors, "Pdelay check error"))
+        elif stats.pdelay_request_count and stats.pdelay_checked_count == 0:
+            details.append("Pdelay sequence unverified")
+        else:
+            details.append("Pdelay checks OK")
+    if stats.pdelay_unmatched_responses:
+        details.append(
+            _counted(
+                stats.pdelay_unmatched_responses,
+                "unmatched Pdelay response",
+            )
+        )
+    if stats.pdelay_unmatched_followups:
+        details.append(
+            _counted(
+                stats.pdelay_unmatched_followups,
+                "unmatched Pdelay follow-up",
+            )
+        )
+    if stats.pdelay_unparsed:
+        details.append(
+            _counted(
+                stats.pdelay_unparsed,
+                "unparsed Pdelay body",
+                "unparsed Pdelay bodies",
+            )
+        )
+    if not live and stats.duration is not None:
+        details.append(f"packet span {stats.duration:.3f} s")
+
+    text = f"{head}: {tail}"
+    if details:
+        text += " (" + ", ".join(details) + ")"
+    return pal.dim(text)
+
+
+def _sequence_error_dict(error: SequenceError) -> Dict[str, Any]:
+    return {
+        "kind": error.kind,
+        "message_type": error.message_type,
+        "name": message_type_name(error.message_type),
+        "expected": error.expected,
+        "actual": error.actual,
+        "timestamp": round(error.timestamp, 6),
+        "source_clock_identity": (
+            format_clock_identity(error.source_clock_identity)
+            if error.source_clock_identity is not None
+            else None
+        ),
+        "source_port_number": error.source_port_number,
+    }
+
+
+def _timing_error_dict(error: TimingError) -> Dict[str, Any]:
+    return {
+        "kind": error.kind,
+        "message_type": error.message_type,
+        "name": message_type_name(error.message_type),
+        "sequence_id": error.sequence_id,
+        "expected_seconds": error.expected,
+        "actual_seconds": error.actual,
+        "tolerance": error.tolerance,
+        "timestamp": round(error.timestamp, 6),
+        "source_clock_identity": (
+            format_clock_identity(error.source_clock_identity)
+            if error.source_clock_identity is not None
+            else None
+        ),
+        "source_port_number": error.source_port_number,
+    }
+
+
+def _protocol_error_dict(error: ProtocolError) -> Dict[str, Any]:
+    return {
+        "kind": error.kind,
+        "message_type": error.message_type,
+        "name": message_type_name(error.message_type),
+        "sequence_id": error.sequence_id,
+        "detail": error.detail,
+        "timestamp": round(error.timestamp, 6),
+        "source_clock_identity": (
+            format_clock_identity(error.source_clock_identity)
+            if error.source_clock_identity is not None
+            else None
+        ),
+        "source_port_number": error.source_port_number,
+    }
+
+
+def stats_as_dict(
+    stats: PtpStats,
+    *,
+    source: Dict[str, Any],
+    libpcap: str,
+    domains_filter: Optional[List[int]] = None,
+    elapsed: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Build the machine readable representation used by ``--json``."""
+
+    message_types = stats.message_types()
+    clocks: List[Dict[str, Any]] = []
+
+    for clock in stats.clocks.values():
+        messages = []
+        for mtype in message_types:
+            tx = clock.tx.get(mtype, 0)
+            rx = stats.rx_count(clock, mtype)
+            if tx == 0 and rx == 0:
+                continue
+            messages.append(
+                {
+                    "type": mtype,
+                    "name": message_type_name(mtype),
+                    "tx": tx,
+                    "rx": rx,
+                }
+            )
+
+        last_sequence = {
+            message_type_name(mtype): clock.last_sequence[mtype]
+            for mtype in ordered_message_types(clock.last_sequence)
+        }
+
+        entry: Dict[str, Any] = {
+            "clock_identity": clock.name,
+            "clock_identity_hex": clock.clock_identity.hex(),
+            "domains": sorted(clock.domains),
+            "ports": sorted(clock.ports),
+            "versions": sorted(clock.versions),
+            "first_seen": round(clock.first_seen, 6),
+            "last_seen": round(clock.last_seen, 6),
+            "last_sequence": last_sequence,
+            "messages": messages,
+            "totals": {
+                "tx": clock.total_tx,
+                "rx": stats.rx_total(clock),
+            },
+        }
+
+        pdelay = stats.pdelay.get(clock.clock_identity)
+        if pdelay is not None:
+            entry["pdelay_sequence"] = {
+                "requests": pdelay.requests,
+                "responses": pdelay.responses,
+                "follow_ups": pdelay.followups,
+                "errors": [
+                    _sequence_error_dict(error) for error in pdelay.errors
+                ],
+            }
+
+        sync_state = stats.sync.get(clock.clock_identity)
+        if sync_state is not None:
+            entry["sync_sequence"] = {
+                "syncs": sync_state.syncs,
+                "follow_ups": sync_state.followups,
+                "errors": [
+                    _sequence_error_dict(error)
+                    for error in sync_state.errors
+                ],
+            }
+            if (
+                sync_state.interval_checks
+                or sync_state.two_step_syncs
+                or sync_state.timing_errors
+            ):
+                sync_wire_errors = [
+                    error
+                    for error in sync_state.timing_errors
+                    if error.kind != "sync_follow_up_origin"
+                ]
+                entry["sync_timing"] = {
+                    "intervals": sync_state.interval_checks,
+                    "interval_target": stats.sync_interval,
+                    "two_step_syncs": sync_state.two_step_syncs,
+                    "two_step_follow_ups": sync_state.two_step_followups,
+                    "errors": [
+                        _timing_error_dict(error)
+                        for error in sync_wire_errors
+                    ],
+                }
+
+            sync_origin_errors = [
+                error
+                for error in sync_state.timing_errors
+                if error.kind == "sync_follow_up_origin"
+            ]
+            if (
+                sync_state.origin_interval_checks
+                or sync_origin_errors
+            ):
+                entry["sync_follow_up_time"] = {
+                    "intervals": sync_state.origin_interval_checks,
+                    "interval_target": stats.sync_interval,
+                    "errors": [
+                        _timing_error_dict(error)
+                        for error in sync_origin_errors
+                    ],
+                }
+
+            if sync_state.protocol_errors:
+                entry["sync_protocol"] = {
+                    "errors": [
+                        _protocol_error_dict(error)
+                        for error in sync_state.protocol_errors
+                    ],
+                }
+
+        pdelay_two_step = stats.pdelay_two_step.get(
+            clock.clock_identity
+        )
+        pdelay_timestamps = stats.pdelay_timestamps.get(
+            clock.clock_identity
+        )
+        pdelay_timing_errors: List[TimingError] = []
+        if pdelay is not None:
+            pdelay_timing_errors.extend(pdelay.timing_errors)
+        if pdelay_two_step is not None:
+            pdelay_timing_errors.extend(pdelay_two_step.errors)
+
+        pdelay_interval_checks = (
+            pdelay.interval_checks if pdelay is not None else 0
+        )
+        pdelay_two_step_responses = (
+            pdelay_two_step.responses
+            if pdelay_two_step is not None
+            else 0
+        )
+        pdelay_two_step_followups = (
+            pdelay_two_step.followups
+            if pdelay_two_step is not None
+            else 0
+        )
+        if (
+            pdelay_interval_checks
+            or pdelay_two_step_responses
+            or pdelay_timing_errors
+        ):
+            entry["pdelay_timing"] = {
+                "intervals": pdelay_interval_checks,
+                "interval_target": stats.pdelay_interval,
+                "two_step_responses": pdelay_two_step_responses,
+                "two_step_follow_ups": pdelay_two_step_followups,
+                "errors": [
+                    _timing_error_dict(error)
+                    for error in pdelay_timing_errors
+                ],
+            }
+
+        if pdelay_timestamps is not None:
+            receipt_errors = [
+                error
+                for error in pdelay_timestamps.errors
+                if error.kind == "pdelay_request_receipt"
+            ]
+            origin_errors = [
+                error
+                for error in pdelay_timestamps.errors
+                if error.kind == "pdelay_response_origin"
+            ]
+            if (
+                pdelay_timestamps.request_receipt_checks
+                or receipt_errors
+            ):
+                entry["pdelay_request_receipt_time"] = {
+                    "intervals": pdelay_timestamps.request_receipt_checks,
+                    "interval_target": stats.pdelay_interval,
+                    "errors": [
+                        _timing_error_dict(error)
+                        for error in receipt_errors
+                    ],
+                }
+            if (
+                pdelay_timestamps.response_origin_checks
+                or origin_errors
+            ):
+                entry["pdelay_response_origin_time"] = {
+                    "intervals": pdelay_timestamps.response_origin_checks,
+                    "interval_target": stats.pdelay_interval,
+                    "errors": [
+                        _timing_error_dict(error)
+                        for error in origin_errors
+                    ],
+                }
+
+        if pdelay is not None and pdelay.protocol_errors:
+            entry["pdelay_protocol"] = {
+                "errors": [
+                    _protocol_error_dict(error)
+                    for error in pdelay.protocol_errors
+                ],
+            }
+
+        header_state = stats.header_fields.get(clock.clock_identity)
+        if header_state is not None:
+            entry["header_fields"] = {
+                "major_sdo_id": header_state.major_sdo_id,
+                "minor_version_ptp": header_state.minor_version_ptp,
+                "domain_number": header_state.domain_number,
+                "version_ptp": header_state.version_ptp,
+                "messages": header_state.messages,
+                "consistent": not header_state.mismatches,
+                "mismatches": [
+                    {
+                        "field": mismatch.field,
+                        "expected": mismatch.expected,
+                        "actual": mismatch.actual,
+                        "timestamp": round(mismatch.timestamp, 6),
+                        "sequence_id": mismatch.sequence_id,
+                        "message_type": mismatch.message_type,
+                        "name": message_type_name(
+                            mismatch.message_type
+                        ),
+                    }
+                    for mismatch in header_state.mismatches
+                ],
+            }
+
+        clocks.append(entry)
+
+    duration = stats.duration
+    return {
+        "tool": "pyptpchecker",
+        "version": __version__,
+        "libpcap": libpcap,
+        "result": "pass" if stats.passed else "fail",
+        "error_count": stats.total_check_errors,
+        "source": source,
+        "domains_filter": domains_filter,
+        "capture": {
+            "frames": stats.frames,
+            "ptp_messages": stats.ptp_messages,
+            "non_ptp_frames": stats.non_ptp,
+            "malformed": stats.malformed,
+            "unsupported_version": stats.unsupported_version,
+            "filtered_domain": stats.filtered_domain,
+            "clock_identities": len(stats.clocks),
+            "duration_seconds": round(duration, 6) if duration is not None else None,
+            "elapsed_seconds": round(elapsed, 6) if elapsed is not None else None,
+        },
+        "pdelay_sequence": {
+            "requests": stats.pdelay_request_count,
+            "responses": stats.pdelay_response_count,
+            "follow_ups": stats.pdelay_followup_count,
+            "errors": stats.pdelay_error_count,
+            "unmatched_responses": stats.pdelay_unmatched_responses,
+            "unmatched_follow_ups": stats.pdelay_unmatched_followups,
+            "unparsed": stats.pdelay_unparsed,
+        },
+        "pdelay_protocol": {
+            "errors": stats.pdelay_protocol_error_count,
+        },
+        "sync_sequence": {
+            "syncs": stats.sync_count,
+            "follow_ups": stats.sync_followup_count,
+            "errors": stats.sync_error_count,
+            "unmatched_follow_ups": stats.sync_unmatched_followups,
+        },
+        "sync_protocol": {
+            "errors": stats.sync_protocol_error_count,
+        },
+        "sync_timing": {
+            "intervals": stats.sync_interval_count,
+            "interval_target": stats.sync_interval,
+            "two_step_syncs": stats.sync_two_step_count,
+            "two_step_follow_ups": stats.sync_two_step_followup_count,
+            "errors": stats.sync_timing_error_count,
+        },
+        "sync_follow_up_time": {
+            "intervals": stats.sync_origin_interval_count,
+            "interval_target": stats.sync_interval,
+            "errors": stats.sync_origin_error_count,
+        },
+        "pdelay_timing": {
+            "intervals": stats.pdelay_interval_count,
+            "interval_target": stats.pdelay_interval,
+            "two_step_responses": stats.pdelay_two_step_count,
+            "two_step_follow_ups": stats.pdelay_two_step_followup_count,
+            "errors": stats.pdelay_timing_error_count,
+        },
+        "pdelay_request_receipt_time": {
+            "intervals": stats.pdelay_request_receipt_interval_count,
+            "interval_target": stats.pdelay_interval,
+            "errors": stats.pdelay_request_receipt_error_count,
+        },
+        "pdelay_response_origin_time": {
+            "intervals": stats.pdelay_response_origin_interval_count,
+            "interval_target": stats.pdelay_interval,
+            "errors": stats.pdelay_response_origin_error_count,
+        },
+        "header_fields": {
+            "inconsistent_clocks": stats.header_inconsistent_clock_count,
+            "mismatches": stats.header_field_mismatch_count,
+        },
+        "clocks": clocks,
+    }
+
+
+def dumps(data: Dict[str, Any]) -> str:
+    return json.dumps(data, indent=2, sort_keys=False) + "\n"

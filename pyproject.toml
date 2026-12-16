@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyptpchecker"
+version = "0.1.0"
+description = "Layer-2 PTP (gPTP / IEEE 1588-2008) packet checker using libpcap"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "pyptpchecker contributors" }]
+keywords = ["ptp", "gptp", "1588", "pcap", "libpcap", "networking"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Telecommunications Industry",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Networking :: Monitoring",
+]
+
+[project.scripts]
+pyptpchecker = "pyptpchecker.cli:main"
+
+[tool.setuptools]
+packages = ["pyptpchecker"]
