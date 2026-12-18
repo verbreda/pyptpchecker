@@ -16,6 +16,10 @@ from typing import List, Optional
 PCAP_ERRBUF_SIZE = 256
 PCAP_NETMASK_UNKNOWN = 0xFFFFFFFF
 
+# pcap timestamp precision (pcap_set_tstamp_precision / get).
+PCAP_TSTAMP_PRECISION_MICRO = 0
+PCAP_TSTAMP_PRECISION_NANO = 1
+
 # Data link types (values reported by pcap_datalink()).
 DLT_NULL = 0
 DLT_EN10MB = 1
@@ -152,6 +156,21 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.pcap_open_offline.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     lib.pcap_open_offline.restype = ctypes.c_void_p
 
+    # Nanosecond timestamp precision (libpcap >= 1.5) lets sub-microsecond
+    # Pdelay estimates use the full resolution of nano captures.  Keep the
+    # plain microsecond API as a fallback for older libraries.
+    try:
+        lib.pcap_open_offline_with_tstamp_precision.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_uint,
+            ctypes.c_char_p,
+        ]
+        lib.pcap_open_offline_with_tstamp_precision.restype = ctypes.c_void_p
+        lib.pcap_get_tstamp_precision.argtypes = [ctypes.c_void_p]
+        lib.pcap_get_tstamp_precision.restype = ctypes.c_int
+    except AttributeError:
+        pass
+
     lib.pcap_open_live.argtypes = [
         ctypes.c_char_p,
         ctypes.c_int,
@@ -240,6 +259,10 @@ class Capture:
         self.offline = offline
         self._closed = False
         self.linktype = lib.pcap_datalink(handle)
+        # 0 = microseconds, 1 = nanoseconds (pcap timestamp precision).
+        self.tstamp_precision = 0
+        if hasattr(lib, "pcap_get_tstamp_precision"):
+            self.tstamp_precision = lib.pcap_get_tstamp_precision(handle)
 
     @classmethod
     def open_offline(cls, path: str) -> "Capture":
@@ -247,7 +270,17 @@ class Capture:
 
         lib = libpcap()
         errbuf = ctypes.create_string_buffer(PCAP_ERRBUF_SIZE)
-        handle = lib.pcap_open_offline(os.fsencode(path), errbuf)
+        handle = None
+        if hasattr(lib, "pcap_open_offline_with_tstamp_precision"):
+            handle = lib.pcap_open_offline_with_tstamp_precision(
+                os.fsencode(path), PCAP_TSTAMP_PRECISION_NANO, errbuf
+            )
+        if not handle:
+            # Fall back to microsecond precision on older libpcap; an error
+            # from the nanosecond call is re-tried with the plain opener so
+            # real open failures still report a useful message.
+            errbuf = ctypes.create_string_buffer(PCAP_ERRBUF_SIZE)
+            handle = lib.pcap_open_offline(os.fsencode(path), errbuf)
         if not handle:
             raise PcapError(
                 f"cannot open capture file {path!r}: {_errbuf_text(errbuf)}"
@@ -334,10 +367,11 @@ class Capture:
                 raise PcapError("libpcap returned a packet without a header")
             captured_len = header.contents.caplen
             payload = ctypes.string_at(data, captured_len) if captured_len else b""
-            timestamp = (
-                header.contents.ts.tv_sec
-                + header.contents.ts.tv_usec / 1_000_000.0
-            )
+            if self.tstamp_precision == PCAP_TSTAMP_PRECISION_NANO:
+                fraction = header.contents.ts.tv_usec / 1_000_000_000.0
+            else:
+                fraction = header.contents.ts.tv_usec / 1_000_000.0
+            timestamp = header.contents.ts.tv_sec + fraction
             return Packet(
                 timestamp=timestamp,
                 data=payload,

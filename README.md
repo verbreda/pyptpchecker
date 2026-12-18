@@ -380,15 +380,40 @@ rateRatio     = (t2[n] - t2[n-1]) / (t1[n] - t1[n-1])
 `requestReceiptTimestamp` from the response and `t3` is the
 `responseOriginTimestamp` from the follow-up (two-step).  One-step
 `Pdelay_Resp` messages carry the turnaround in `correctionField`, which is
-used instead of `t3 - t2`.  Because `t1`/`t4` come from capture timestamps,
-the values include capture latency and are indicative rather than
-calibrated.
+used instead of `t3 - t2`.
+
+### Accuracy: why the estimate can look far too large
+
+The requester never transmits its own `t1`/`t4` on the wire: the
+`originTimestamp` of `Pdelay_Req` is zeroed by IEEE 1588/802.1AS, and the
+responder only reports `t2` and `t3`.  A passive capture therefore has to use
+the **libpcap capture timestamps** for `t1` and `t4`.  Those timestamps come
+from the capturing host's network stack (or a mirror/SPAN port), not from the
+PTP hardware clock, so they include kernel, qdisc, mirror and scheduling
+latency - commonly tens to hundreds of microseconds, and asymmetrically so.
+
+For example, a capture whose response timestamp is 1.028 ms after the request
+while the responder reports an 806 us turnaround yields
+`(1.028 ms - 806 us) / 2 = 111 us`, even on a link whose real propagation
+delay is a few hundred nanoseconds.  The same applies to the synthetic
+`gptp-sample.pcap` in early versions, which used a 1 ms capture gap with a
+50 us turnaround and therefore reported 475 us.
+
+To measure sub-microsecond propagation delay you need `t1`/`t4` from the
+requester's hardware clock, e.g. a capture taken on the requester with
+hardware/NIC timestamps (`tcpdump -j adapter`, or `SO_TIMESTAMPING`) and
+nanosecond timestamp resolution.  Savefiles written with nanosecond
+precision are read at full resolution (libpcap timestamp precision is
+negotiated automatically).  With ordinary software capture timestamps,
+treat the value as an upper bound dominated by timestamping latency.  The
+JSON exchange records expose `round_trip_ns`, `turnaround_ns` and
+`t1_ns`..`t4_ns` so the timestamp quality can be verified directly.
 
 `--show-pdelay` prints one line per completed exchange while the capture is
 being processed:
 
 ```
-Pdelay 00:1b:21:ff:fe:aa:bb:cc port 1 -> 00:1b:21:ff:fe:dd:ee:ff port 1 seq 1 (domain 0, two-step): propagation delay 475000.0 ns, rate ratio 1.000000000
+Pdelay 00:1b:21:ff:fe:aa:bb:cc port 1 -> 00:1b:21:ff:fe:dd:ee:ff port 1 seq 1 (domain 0, two-step): propagation delay 400.0 ns, rate ratio 1.000000000
 ```
 
 The per-clock table also shows a `Pdelay measurements` line, and JSON includes

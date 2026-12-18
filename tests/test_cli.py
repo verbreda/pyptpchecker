@@ -459,6 +459,8 @@ class CliTests(unittest.TestCase):
         self.assertIn("rate ratio", stdout)
         self.assertIn("seq 7", stdout)
         self.assertIn("Pdelay measurements: OK", stdout)
+        # The exchange is reported once while parsing, not again in the table.
+        self.assertEqual(stdout.count("propagation delay"), 1)
 
     def test_sync_sequence_reporting(self) -> None:
         path = self.directory / "sync.pcap"

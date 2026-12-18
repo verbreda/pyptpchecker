@@ -587,6 +587,13 @@ def _pdelay_measurement_dict(measurement) -> Dict[str, Any]:
         "t2_ns": measurement.t2_ns,
         "t3_ns": measurement.t3_ns,
         "t4_ns": measurement.t4_ns,
+        "round_trip_ns": measurement.round_trip_ns,
+        "turnaround_ns": measurement.turnaround_ns,
+        "one_step_turnaround_ns": (
+            round(measurement.one_step_turnaround_ns, 3)
+            if measurement.one_step_turnaround_ns is not None
+            else None
+        ),
     }
 
 

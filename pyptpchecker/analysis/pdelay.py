@@ -55,6 +55,8 @@ class PdelayMeasurement:
     t4_ns: Optional[int] = None
     two_step: bool = False
     one_step_turnaround_ns: Optional[float] = None
+    round_trip_ns: Optional[int] = None
+    turnaround_ns: Optional[int] = None
 
 
 @dataclass
@@ -452,6 +454,8 @@ class PdelayAnalyzer:
         t2 = matched.response_receipt_timestamp_ns
         t3 = matched.response_origin_timestamp_ns
         corr_ns = matched.response_correction_ns + matched.followup_correction_ns
+        round_trip_ns = t4_capture_ns - t1_capture_ns
+        turnaround_ns = (t3 - t2) if t2 is not None and t3 is not None else None
 
         key = (domain, requester, requester_port, responder, responder_port)
         previous = self._last_complete.get(key)
@@ -505,6 +509,8 @@ class PdelayAnalyzer:
             t4_ns=t4_capture_ns,
             two_step=bool(matched.response_two_step),
             one_step_turnaround_ns=one_step_turnaround_ns,
+            round_trip_ns=round_trip_ns,
+            turnaround_ns=turnaround_ns,
         )
         matched.emitted = True
         self._last_complete[key] = measurement

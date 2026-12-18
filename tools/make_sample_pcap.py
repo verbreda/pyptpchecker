@@ -20,6 +20,15 @@ SLAVE_MAC = bytes.fromhex("001b21ddeeff")
 MASTER_ID = bytes.fromhex("001b21fffeaabbcc")
 SLAVE_ID = bytes.fromhex("001b21fffeddeeff")
 
+# Synthetic Pdelay geometry: a 1 us request->response capture gap with a
+# 200 ns responder turnaround, i.e. a 400 ns one-way path-delay estimate.
+# Classic pcap timestamps have microsecond resolution, so these are the
+# smallest steps that can be represented.
+RESPONSE_DELAY = 0.000001
+FOLLOW_UP_DELAY = 0.000002
+TURNAROUND_NS = 200
+PDELAY_DELAY_NS = (1_000 - TURNAROUND_NS) // 2
+
 BODY_LENGTHS: Dict[int, int] = {
     0: 10, 1: 10, 2: 20, 3: 20, 8: 10,
     9: 10, 10: 20, 11: 30, 12: 6, 13: 14,
@@ -204,7 +213,7 @@ def build_sample() -> List[Tuple[float, bytes]]:
             sequence_id=index,
         )
         add(
-            timestamp + 0.001,
+            timestamp + RESPONSE_DELAY,
             SLAVE_MAC,
             SLAVE_ID,
             3,  # Pdelay_Resp
@@ -214,13 +223,13 @@ def build_sample() -> List[Tuple[float, bytes]]:
             origin_timestamp_ns=response_ns,
         )
         add(
-            timestamp + 0.002,
+            timestamp + FOLLOW_UP_DELAY,
             SLAVE_MAC,
             SLAVE_ID,
             10,  # Pdelay_Resp_Follow_Up
             sequence_id=index,
             requesting_clock_id=MASTER_ID,
-            origin_timestamp_ns=response_ns + 50_000,
+            origin_timestamp_ns=response_ns + TURNAROUND_NS,
         )
 
     # --- peer delay exchange, slave initiates, every second -----------
@@ -237,7 +246,7 @@ def build_sample() -> List[Tuple[float, bytes]]:
             sequence_id=index,
         )
         add(
-            timestamp + 0.001,
+            timestamp + RESPONSE_DELAY,
             MASTER_MAC,
             MASTER_ID,
             3,  # Pdelay_Resp
@@ -247,13 +256,13 @@ def build_sample() -> List[Tuple[float, bytes]]:
             origin_timestamp_ns=response_ns,
         )
         add(
-            timestamp + 0.002,
+            timestamp + FOLLOW_UP_DELAY,
             MASTER_MAC,
             MASTER_ID,
             10,  # Pdelay_Resp_Follow_Up
             sequence_id=index,
             requesting_clock_id=SLAVE_ID,
-            origin_timestamp_ns=response_ns + 50_000,
+            origin_timestamp_ns=response_ns + TURNAROUND_NS,
         )
 
     # --- delay request / response every second ------------------------

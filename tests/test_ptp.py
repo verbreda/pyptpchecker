@@ -966,6 +966,23 @@ class PdelayMeasurementTests(unittest.TestCase):
             measurements[0].propagation_delay_ns, 450_000.0, places=1
         )
 
+    def test_sub_microsecond_delay_with_accurate_timestamps(self):
+        stats = PtpStats()
+        for frame, ts in (
+            self._req(0, 1.0),
+            self._resp(0, 1.000001, receipt_ns=5_000_000_000),
+            self._follow_up(0, 1.000002, origin_ns=5_000_000_200),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(2.0)
+
+        measurements = stats.pdelay_measurements
+        self.assertEqual(len(measurements), 1)
+        m = measurements[0]
+        self.assertAlmostEqual(m.propagation_delay_ns, 400.0, places=1)
+        self.assertEqual(m.round_trip_ns, 1_000)
+        self.assertEqual(m.turnaround_ns, 200)
+
     def test_two_step_without_follow_up_is_not_measured(self):
         stats = PtpStats()
         for frame, ts in (self._req(0, 1.0), self._resp(0, 1.001)):

@@ -41,3 +41,10 @@ Pdelay measurements
   estimates; expose a Prometheus/metrics mode.
 - Consider using Pdelay_Req originTimestamp when populated (802.1AS leaves it
   zero) for rate-ratio estimation instead of capture timestamps.
+
+Pdelay measurement accuracy
+- Request hardware/NIC timestamps for live capture too (pcap_create +
+  pcap_set_tstamp_type(ADAPTER) and pcap_set_tstamp_precision(NANO)),
+  falling back to host timestamps when unsupported.
+- Detect non-requester capture viewpoints (mirror/SPAN) and mark estimates as
+  unavailable rather than reporting inflated values.

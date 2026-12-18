@@ -327,7 +327,10 @@ def _render_screen(
 
     lines.append(format_table(stats, palette))
 
-    if args.show_pdelay:
+    if args.show_pdelay and _interactive(args, capture):
+        # Offline and redirected live runs print each exchange as it is
+        # analyzed.  The interactive live view redraws the screen, so it
+        # lists recent exchanges instead.
         recent = stats.pdelay_measurements[-10:]
         if recent:
             lines.append("")
