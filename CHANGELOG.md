@@ -52,6 +52,9 @@ All notable changes to this project are documented here. The format follows
   the table, results checklist, diagnostics and JSON (`interval_targets`);
   `--sync-interval`/`--pdelay-interval` are now fallbacks for unusable fields
   such as `0x7F`, and `--no-auto-interval` forces the configured values.
+- Per-clock table status lines and per-clock JSON now share the same
+  `ClockReport`/`CheckResult` model, removing duplicated formatting logic in
+  `render.py`.
 - The one-line capture summary is replaced by the results checklist by default;
   use `--no-results` (or `--quiet`) for the old summary behaviour.
 - Announce `messageLength < 64` is now reported by the central message

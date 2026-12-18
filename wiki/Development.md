@@ -33,7 +33,7 @@ CI runs the tests on Python 3.9–3.13 and separate lint/type/build jobs
 | `pyptpchecker/config.py` | `AnalysisConfig` (intervals, tolerance, correction limit, domains) |
 | `pyptpchecker/ptp.py` | `PtpStats` facade wiring analyzers and public properties |
 | `pyptpchecker/analysis/` | header, sync, pdelay, announce, sanity analyzers |
-| `pyptpchecker/results.py` | grouped `CheckResult`/`ResultReport` model |
+| `pyptpchecker/results.py` | shared `CheckResult`/`ClockReport`/`ResultReport` model used by the table and JSON |
 | `pyptpchecker/render.py` | terminal table, results checklist, diagnostics, JSON |
 | `pyptpchecker/cli.py` | argument parsing, capture loops, output selection |
 | `tools/make_sample_pcap.py` | regenerates `samples/gptp-sample.pcap` |

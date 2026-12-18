@@ -828,7 +828,7 @@ The code is organised as:
 | `pyptpchecker/config.py` | `AnalysisConfig` (intervals, tolerance, correction limit, domains) |
 | `pyptpchecker/analysis/` | header, sync, pdelay, announce and message-sanity analyzers |
 | `pyptpchecker/ptp.py` | `PtpStats` facade wiring analyzers and aggregate properties |
-| `pyptpchecker/results.py` | grouped `CheckResult`/`Report` model for the verdict |
+| `pyptpchecker/results.py` | shared `CheckResult`/`ClockReport`/`ResultReport` model used by the table, checklist and JSON |
 | `pyptpchecker/render.py` | terminal table, results checklist, diagnostics and JSON |
 | `pyptpchecker/cli.py` | argument parsing, live/offline capture loops |
 | `tests/` | parser, pcap, filter, analyzer, CLI and JSON tests |

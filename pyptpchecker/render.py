@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 
 from . import __version__
-from .analysis import PdelayMeasurement, SyncOffsetMeasurement
 from .model import (
     ProtocolError,
     SequenceError,
@@ -16,6 +15,21 @@ from .model import (
     ordered_message_types,
 )
 from .ptp import PtpStats
+from .results import (
+    FAIL,
+    INFO,
+    PASS,
+    SKIP,
+    WARN,
+    _interval_text_from_targets,
+    _pdelay_measurement_dict,
+    _pdelay_measurement_stats,
+    _pdelay_targets_for_state,
+    _sync_offset_dict,
+    _sync_offset_stats,
+    _sync_targets_for_state,
+    build_report,
+)
 
 RESET = "\x1b[0m"
 
@@ -23,70 +37,6 @@ RESET = "\x1b[0m"
 def _counted(count: int, singular: str, plural: Optional[str] = None) -> str:
     noun = singular if count == 1 else (plural or singular + "s")
     return f"{count} {noun}"
-
-
-def _interval_text(targets: List[Dict[str, Any]]) -> str:
-    parts: List[str] = []
-    seen = set()
-    for target in sorted(targets, key=lambda item: item["seconds"]):
-        key = (
-            round(target["seconds"], 12),
-            target["source"],
-            target.get("log_message_interval"),
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        text = f"~{target['seconds']:g} s"
-        if (
-            target["source"] == "logMessageInterval"
-            and target.get("log_message_interval") is not None
-        ):
-            text += (
-                f" (logMessageInterval "
-                f"{target['log_message_interval']})"
-            )
-        else:
-            text += " (configured fallback)"
-        parts.append(text)
-    return ", ".join(parts) if parts else "unavailable"
-
-
-def _sync_interval_targets(state, origin: bool = False):
-    mapping = (
-        state.origin_interval_by_port if origin else state.interval_by_port
-    )
-    sources = (
-        state.origin_interval_source_by_port
-        if origin
-        else state.interval_source_by_port
-    )
-    logs = (
-        state.origin_interval_log_by_port
-        if origin
-        else state.interval_log_by_port
-    )
-    return [
-        {
-            "port": port,
-            "seconds": seconds,
-            "source": sources.get(port, "config"),
-            "log_message_interval": logs.get(port),
-        }
-        for port, seconds in mapping.items()
-    ]
-
-
-def _pdelay_interval_targets(state):
-    return [
-        {
-            "port": port,
-            "seconds": seconds,
-            "source": state.interval_source_by_port.get(port, "config"),
-            "log_message_interval": state.interval_log_by_port.get(port),
-        }
-        for port, seconds in state.interval_by_port.items()
-    ]
 
 
 def _dedupe_targets(targets):
@@ -109,16 +59,16 @@ def _dedupe_targets(targets):
 def _all_sync_targets(stats: PtpStats, origin: bool = False):
     targets = []
     for state in stats.sync_by_domain.values():
-        targets.extend(_sync_interval_targets(state, origin=origin))
+        targets.extend(_sync_targets_for_state(state, origin=origin))
     return _dedupe_targets(targets)
 
 
 def _all_pdelay_targets(stats: PtpStats):
     targets = []
     for pdelay_state in stats.pdelay_by_domain.values():
-        targets.extend(_pdelay_interval_targets(pdelay_state))
+        targets.extend(_pdelay_targets_for_state(pdelay_state))
     for timestamp_state in stats.pdelay_analyzer.timestamps.values():
-        targets.extend(_pdelay_interval_targets(timestamp_state))
+        targets.extend(_pdelay_targets_for_state(timestamp_state))
     return _dedupe_targets(targets)
 
 
@@ -225,6 +175,7 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
     rule = "  " + "-" * (len(header) - 2)
 
     lines: List[str] = []
+    report = build_report(stats)
     for clock in stats.clocks.values():
         label = f"Clock identity: {pal.cyan(clock.name)}"
         details = []
@@ -264,445 +215,43 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
         )
         lines.append(pal.bold(total.rstrip()))
 
-        header_state = stats.header_fields.get(
-            clock.clock_identity
-        )
-        if header_state is not None:
-            baseline = (
-                f"majorSdoId {header_state.major_sdo_id}, "
-                f"versionPTP {header_state.version_ptp}, "
-                f"minorVersionPtp {header_state.minor_version_ptp}, "
-                f"domainNumber {header_state.domain_number}"
-            )
-            if header_state.mismatches:
-                count = _counted(
-                    len(header_state.mismatches),
-                    "inconsistency",
-                    "inconsistencies",
-                )
-                lines.append(
-                    pal.red(
-                        f"  Header fields: FAILED "
-                        f"({count}; {baseline})"
-                    )
-                )
-                for mismatch in header_state.mismatches:
-                    lines.append(
-                        pal.dim("    " + mismatch.describe())
-                    )
-            else:
-                lines.append(
-                    pal.green(f"  Header fields: OK ({baseline})")
-                )
-
-        sanity_errors = [
-            error
-            for (domain, sanity_clock), state in stats.message_sanity.items()
-            if sanity_clock == clock.clock_identity
-            for error in state.length_errors + state.correction_errors
-        ]
-        if sanity_errors:
-            length_count = sum(
-                1
-                for error in sanity_errors
-                if error.kind == "message_length"
-            )
-            correction_count = len(sanity_errors) - length_count
-            lines.append(
-                pal.red(
-                    f"  Message structure: FAILED "
-                    f"({_counted(len(sanity_errors), 'error')}; "
-                    f"{length_count} length, {correction_count} correctionField)"
-                )
-            )
-            lines.extend(_protocol_error_lines(sanity_errors, pal))
-
-        sync_state = stats.sync.get(clock.clock_identity)
-        if sync_state is not None and sync_state.syncs:
-            counts = (
-                f"{sync_state.syncs} Sync, "
-                f"{sync_state.followups} Follow_Up"
-            )
-            if sync_state.errors:
-                lines.append(
-                    pal.red(
-                        f"  Sync sequence: FAILED "
-                        f"({_counted(len(sync_state.errors), 'error')}; "
-                        f"{counts})"
-                    )
-                )
-                lines.extend(
-                    _sequence_error_lines(sync_state.errors, pal)
-                )
-            elif sync_state.followups == 0:
-                lines.append(
-                    pal.green(
-                        f"  Sync sequence: OK ({counts}; no Follow_Up seen)"
-                    )
-                )
-            else:
-                lines.append(
-                    pal.green(f"  Sync sequence: OK ({counts})")
-                )
-
-        if sync_state is not None and (
-            sync_state.interval_checks
-            or sync_state.two_step_syncs
-            or sync_state.origin_interval_checks
-            or sync_state.timing_errors
-        ):
-            sync_wire_errors = [
-                error
-                for error in sync_state.timing_errors
-                if error.kind != "sync_follow_up_origin"
-            ]
-            sync_origin_errors = [
-                error
-                for error in sync_state.timing_errors
-                if error.kind == "sync_follow_up_origin"
-            ]
-            parts = []
-            if sync_state.interval_checks:
-                parts.append(
-                    f"{_counted(sync_state.interval_checks, 'interval')} "
-                    f"at {_interval_text(_sync_interval_targets(sync_state))}"
-                )
-            if sync_state.two_step_syncs:
-                parts.append(
-                    f"{sync_state.two_step_syncs} two-step Sync, "
-                    f"{sync_state.two_step_followups} Follow_Up"
-                )
-            timing_details = ", ".join(parts)
-            if sync_wire_errors:
-                lines.append(
-                    pal.red(
-                        f"  Sync timing: FAILED "
-                        f"({_counted(len(sync_wire_errors), 'error')}"
-                        f"{'; ' + timing_details if timing_details else ''})"
-                    )
-                )
-                lines.extend(
-                    _timing_error_lines(sync_wire_errors, pal)
-                )
-            elif timing_details:
-                lines.append(
-                    pal.green(f"  Sync timing: OK ({timing_details})")
-                )
-
-            if (
-                sync_state.origin_interval_checks
-                or sync_origin_errors
-            ):
-                origin_details = (
-                    f"{_counted(sync_state.origin_interval_checks, 'interval')} "
-                    f"at "
-                    f"{_interval_text(_sync_interval_targets(sync_state, origin=True))}"
-                )
-                if sync_origin_errors:
-                    lines.append(
-                        pal.red(
-                            f"  Sync Follow_Up time: FAILED "
-                            f"({_counted(len(sync_origin_errors), 'error')}; "
-                            f"{origin_details})"
-                        )
-                    )
-                    lines.extend(
-                        _timing_error_lines(sync_origin_errors, pal)
-                    )
+        clock_report = report.clock_report(clock.clock_identity)
+        if clock_report is not None:
+            for check in clock_report.checks:
+                if not check.table_visible:
+                    continue
+                status = check.table_status or check.status
+                if status == SKIP and check.table_status is None:
+                    continue
+                if status == PASS:
+                    status_text = "OK"
+                    colour = pal.green
+                elif status == FAIL:
+                    status_text = "FAILED"
+                    colour = pal.red
+                elif status == WARN:
+                    status_text = "WARNED"
+                    colour = pal.yellow
+                elif status == INFO:
+                    status_text = "measured"
+                    colour = pal.green
                 else:
+                    status_text = "unverified"
+                    colour = pal.dim
+                label = check.table_label or check.name
+                line = f"  {label}: {status_text}"
+                if check.detail:
+                    line += f" ({check.detail})"
+                lines.append(colour(line))
+                for error in check.errors[:5]:
+                    lines.append(pal.dim(f"    {error}"))
+                if len(check.errors) > 5:
                     lines.append(
-                        pal.green(
-                            f"  Sync Follow_Up time: OK ({origin_details})"
+                        pal.dim(
+                            f"    ... and {len(check.errors) - 5} more "
+                            "(see --results)"
                         )
                     )
-
-        if sync_state is not None and sync_state.protocol_errors:
-            lines.append(
-                pal.red(
-                    f"  Sync protocol: FAILED "
-                    f"({_counted(len(sync_state.protocol_errors), 'error')})"
-                )
-            )
-            lines.extend(
-                _protocol_error_lines(
-                    sync_state.protocol_errors, pal
-                )
-            )
-
-        pdelay = stats.pdelay.get(clock.clock_identity)
-        pdelay_two_step = stats.pdelay_two_step.get(
-            clock.clock_identity
-        )
-        pdelay_timestamps = stats.pdelay_timestamps.get(
-            clock.clock_identity
-        )
-        if pdelay is not None and pdelay.requests:
-            counts = (
-                f"{_counted(pdelay.requests, 'request')}, "
-                f"{_counted(pdelay.responses, 'response')}, "
-                f"{_counted(pdelay.followups, 'follow-up')}"
-            )
-            if pdelay.errors:
-                lines.append(
-                    pal.red(
-                        f"  Pdelay sequence: FAILED "
-                        f"({_counted(len(pdelay.errors), 'error')}; {counts})"
-                    )
-                )
-                lines.extend(_sequence_error_lines(pdelay.errors, pal))
-            elif pdelay.responses + pdelay.followups == 0:
-                lines.append(
-                    pal.dim(f"  Pdelay sequence: unverified ({counts})")
-                )
-            else:
-                lines.append(
-                    pal.green(f"  Pdelay sequence: OK ({counts})")
-                )
-
-        pdelay_interval_checks = (
-            pdelay.interval_checks if pdelay is not None else 0
-        )
-        pdelay_two_step_responses = (
-            pdelay_two_step.responses
-            if pdelay_two_step is not None
-            else 0
-        )
-        pdelay_two_step_followups = (
-            pdelay_two_step.followups
-            if pdelay_two_step is not None
-            else 0
-        )
-        pdelay_timing_errors: List[TimingError] = []
-        if pdelay is not None:
-            pdelay_timing_errors.extend(pdelay.timing_errors)
-        if pdelay_two_step is not None:
-            pdelay_timing_errors.extend(pdelay_two_step.errors)
-
-        if (
-            pdelay_interval_checks
-            or pdelay_two_step_responses
-            or pdelay_timing_errors
-        ):
-            parts = []
-            if pdelay_interval_checks:
-                parts.append(
-                    f"{_counted(pdelay_interval_checks, 'interval')} "
-                    f"at "
-                    f"{_interval_text(_pdelay_interval_targets(pdelay))}"
-                )
-            if pdelay_two_step_responses:
-                parts.append(
-                    f"{pdelay_two_step_responses} two-step Pdelay_Resp, "
-                    f"{pdelay_two_step_followups} Follow_Up"
-                )
-            timing_details = ", ".join(parts)
-            if pdelay_timing_errors:
-                lines.append(
-                    pal.red(
-                        f"  Pdelay timing: FAILED "
-                        f"({_counted(len(pdelay_timing_errors), 'error')}"
-                        f"{'; ' + timing_details if timing_details else ''})"
-                    )
-                )
-                lines.extend(
-                    _timing_error_lines(pdelay_timing_errors, pal)
-                )
-            else:
-                lines.append(
-                    pal.green(f"  Pdelay timing: OK ({timing_details})")
-                )
-
-        if pdelay_timestamps is not None:
-            receipt_errors = [
-                error
-                for error in pdelay_timestamps.errors
-                if error.kind == "pdelay_request_receipt"
-            ]
-            origin_errors = [
-                error
-                for error in pdelay_timestamps.errors
-                if error.kind == "pdelay_response_origin"
-            ]
-
-            if (
-                pdelay_timestamps.request_receipt_checks
-                or receipt_errors
-            ):
-                receipt_details = (
-                    f"{_counted(pdelay_timestamps.request_receipt_checks, 'interval')} "
-                    f"at "
-                    f"{_interval_text(_pdelay_interval_targets(pdelay_timestamps))}"
-                )
-                if receipt_errors:
-                    lines.append(
-                        pal.red(
-                            f"  Pdelay_Resp requestReceipt: FAILED "
-                            f"({_counted(len(receipt_errors), 'error')}; "
-                            f"{receipt_details})"
-                        )
-                    )
-                    lines.extend(
-                        _timing_error_lines(receipt_errors, pal)
-                    )
-                else:
-                    lines.append(
-                        pal.green(
-                            f"  Pdelay_Resp requestReceipt: OK "
-                            f"({receipt_details})"
-                        )
-                    )
-
-            if (
-                pdelay_timestamps.response_origin_checks
-                or origin_errors
-            ):
-                origin_details = (
-                    f"{_counted(pdelay_timestamps.response_origin_checks, 'interval')} "
-                    f"at "
-                    f"{_interval_text(_pdelay_interval_targets(pdelay_timestamps))}"
-                )
-                if origin_errors:
-                    lines.append(
-                        pal.red(
-                            f"  Pdelay_Resp_Follow_Up responseOrigin: FAILED "
-                            f"({_counted(len(origin_errors), 'error')}; "
-                            f"{origin_details})"
-                        )
-                    )
-                    lines.extend(
-                        _timing_error_lines(origin_errors, pal)
-                    )
-                else:
-                    lines.append(
-                        pal.green(
-                            f"  Pdelay_Resp_Follow_Up responseOrigin: OK "
-                            f"({origin_details})"
-                        )
-                    )
-
-        if pdelay is not None and pdelay.protocol_errors:
-            lines.append(
-                pal.red(
-                    f"  Pdelay protocol: FAILED "
-                    f"({_counted(len(pdelay.protocol_errors), 'error')})"
-                )
-            )
-            lines.extend(
-                _protocol_error_lines(pdelay.protocol_errors, pal)
-            )
-
-        measurements = stats.pdelay_measurements_for(clock.clock_identity)
-        if measurements:
-            summary = _pdelay_measurement_stats(measurements)
-            parts = [_counted(summary["count"], "exchange")]
-            if summary["last_propagation_delay_ns"] is not None:
-                parts.append(
-                    f"last delay {summary['last_propagation_delay_ns']:.1f} ns"
-                )
-            if summary["mean_propagation_delay_ns"] is not None:
-                parts.append(
-                    f"mean delay {summary['mean_propagation_delay_ns']:.1f} ns"
-                )
-            if summary["last_rate_ratio"] is not None:
-                parts.append(
-                    f"rate ratio {summary['last_rate_ratio']:.9f}"
-                )
-            lines.append(
-                pal.green(f"  Pdelay measurements: OK ({', '.join(parts)})")
-            )
-
-        offsets = stats.sync_offsets_for(clock.clock_identity)
-        if offsets:
-            summary = _sync_offset_stats(offsets)
-            parts = [_counted(summary["count"], "exchange")]
-            if summary["last_offset_ns"] is not None:
-                parts.append(
-                    f"last {summary['last_offset_ns']:.1f} ns"
-                )
-            if summary["mean_offset_ns"] is not None:
-                parts.append(
-                    f"mean {summary['mean_offset_ns']:.1f} ns"
-                )
-            if summary["path_delay_used"]:
-                parts.append(
-                    f"{summary['path_delay_used']} path-delay corrected"
-                )
-            else:
-                parts.append("path delay unknown")
-            lines.append(
-                pal.green(
-                    f"  Sync offset: measured ({', '.join(parts)})"
-                )
-            )
-
-        # Announce checks (per domain+clock+port states for this clock).
-        announce_states = [
-            (key, state)
-            for key, state in stats.announce.items()
-            if key[1] == clock.clock_identity
-        ]
-        if announce_states:
-            announce_count = sum(s.count for _, s in announce_states)
-            interval_checks = sum(s.interval_checks for _, s in announce_states)
-            timing_errors = [e for _, s in announce_states for e in s.timing_errors]
-            proto_errors = [e for _, s in announce_states for e in s.protocol_errors]
-            detail = f"{_counted(announce_count, 'message')}"
-            if interval_checks:
-                detail += f", {_counted(interval_checks, 'interval check')}"
-            announce_targets = [
-                {
-                    "seconds": s.expected_interval,
-                    "source": s.interval_source,
-                    "log_message_interval": s.interval_log,
-                }
-                for _, s in announce_states
-                if s.expected_interval is not None
-            ]
-            if announce_targets:
-                detail += (
-                    f", interval {_interval_text(announce_targets)}"
-                )
-            if proto_errors or timing_errors:
-                err_count = len(proto_errors) + len(timing_errors)
-                lines.append(
-                    pal.red(
-                        f"  Announce: FAILED "
-                        f"({_counted(err_count, 'error')}; {detail})"
-                    )
-                )
-                for err in proto_errors[:5]:
-                    lines.append(pal.dim("    " + err))
-                lines.extend(_timing_error_lines(timing_errors, pal))
-            else:
-                lines.append(pal.green(f"  Announce: OK ({detail})"))
-
-        clock_warnings = []
-        for (domain, warn_clock), sync_entry in stats.sync_by_domain.items():
-            if warn_clock == clock.clock_identity:
-                clock_warnings.extend(sync_entry.protocol_warnings)
-        for (domain, warn_clock), sanity_entry in stats.message_sanity.items():
-            if warn_clock == clock.clock_identity:
-                clock_warnings.extend(sanity_entry.identity_warnings)
-        for (domain, warn_clock, _port), announce_entry in stats.announce.items():
-            if warn_clock == clock.clock_identity:
-                clock_warnings.extend(announce_entry.sequence_warnings)
-        if clock_warnings:
-            lines.append(
-                pal.yellow(
-                    f"  Warnings: "
-                    f"{_counted(len(clock_warnings), 'warning')}"
-                )
-            )
-            for warning in clock_warnings[:5]:
-                lines.append(pal.dim("    " + warning.describe()))
-            if len(clock_warnings) > 5:
-                lines.append(
-                    pal.dim(
-                        f"    ... and {len(clock_warnings) - 5} more "
-                        "(see --results)"
-                    )
-                )
-
         lines.append("")
 
     return "\n".join(line.rstrip() for line in lines).rstrip()
@@ -844,8 +393,8 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "timing_errors": len(sync.timing_errors),
                 "protocol_errors": len(sync.protocol_errors),
                 "warnings": len(sync.protocol_warnings),
-                "interval_targets": _sync_interval_targets(sync),
-                "origin_interval_targets": _sync_interval_targets(
+                "interval_targets": _sync_targets_for_state(sync),
+                "origin_interval_targets": _sync_targets_for_state(
                     sync, origin=True
                 ),
             }
@@ -859,7 +408,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "sequence_errors": len(pdelay.errors),
                 "timing_errors": len(pdelay.timing_errors),
                 "protocol_errors": len(pdelay.protocol_errors),
-                "interval_targets": _pdelay_interval_targets(pdelay),
+                "interval_targets": _pdelay_targets_for_state(pdelay),
             }
         two_step = stats.pdelay_analyzer.two_step.get((domain, clock))
         if two_step is not None:
@@ -882,7 +431,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "request_receipt_checks": timestamps.request_receipt_checks,
                 "response_origin_checks": timestamps.response_origin_checks,
                 "errors": len(timestamps.errors),
-                "interval_targets": _pdelay_interval_targets(timestamps),
+                "interval_targets": _pdelay_targets_for_state(timestamps),
             }
         announce = [
             {
@@ -995,7 +544,7 @@ def format_diagnostics(
                 f"timing {sync['timing_errors']}, "
                 f"protocol {sync['protocol_errors']}, "
                 f"warnings {sync['warnings']}, "
-                f"interval {_interval_text(sync['interval_targets'])}"
+                f"interval {_interval_text_from_targets(sync['interval_targets'])}"
             )
         pdelay = scope.get("pdelay_requester")
         if pdelay:
@@ -1007,7 +556,7 @@ def format_diagnostics(
                 f"errors seq {pdelay['sequence_errors']}, "
                 f"timing {pdelay['timing_errors']}, "
                 f"protocol {pdelay['protocol_errors']}, "
-                f"interval {_interval_text(pdelay['interval_targets'])}"
+                f"interval {_interval_text_from_targets(pdelay['interval_targets'])}"
             )
         responder = scope.get("pdelay_responder")
         if responder:
@@ -1023,7 +572,8 @@ def format_diagnostics(
                 f"{timestamps['request_receipt_checks']} requestReceipt, "
                 f"{timestamps['response_origin_checks']} responseOrigin; "
                 f"errors {timestamps['errors']}, "
-                f"interval {_interval_text(timestamps['interval_targets'])}"
+                f"interval "
+                f"{_interval_text_from_targets(timestamps['interval_targets'])}"
             )
         sanity = scope.get("sanity")
         if sanity:
@@ -1052,7 +602,7 @@ def format_diagnostics(
                 f"sequence warnings {announce['sequence_warnings']}"
             )
             if announce["expected_interval"] is not None:
-                announce_text = _interval_text(
+                announce_text = _interval_text_from_targets(
                     [
                         {
                             "seconds": announce["expected_interval"],
@@ -1119,63 +669,6 @@ def format_diagnostics(
     return "\n".join(lines)
 
 
-def format_sync_offset(measurement, palette: Optional[Palette] = None) -> str:
-    """One line describing a Sync/Follow_Up slave-master offset estimate."""
-
-    pal = palette or Palette(False)
-    clock = format_clock_identity(measurement.clock_identity)
-    offset = measurement.offset_ns
-    offset_text = f"{offset:.1f} ns" if offset is not None else "n/a"
-    if measurement.path_delay_used:
-        detail = f"path delay {measurement.path_delay_ns:.1f} ns"
-    else:
-        detail = f"path delay unknown, raw offset {measurement.raw_offset_ns:.1f} ns"
-    if measurement.correction_ns:
-        detail += f", correction {measurement.correction_ns:.1f} ns"
-    return (
-        f"Offset sync {pal.cyan(clock)} port {measurement.port_number}"
-        f" seq {measurement.sequence_id} (domain {measurement.domain}):"
-        f" slave-master offset {offset_text} ({detail})"
-    )
-
-
-def _sync_offset_stats(
-    offsets: Sequence[SyncOffsetMeasurement],
-) -> Dict[str, Any]:
-    values = [m.offset_ns for m in offsets if m.offset_ns is not None]
-    return {
-        "count": len(offsets),
-        "mean_offset_ns": round(sum(values) / len(values), 3) if values else None,
-        "last_offset_ns": round(values[-1], 3) if values else None,
-        "path_delay_used": sum(1 for m in offsets if m.path_delay_used),
-    }
-
-
-def _sync_offset_dict(measurement) -> Dict[str, Any]:
-    return {
-        "domain": measurement.domain,
-        "master_clock_identity": format_clock_identity(
-            measurement.clock_identity
-        ),
-        "master_port_number": measurement.port_number,
-        "sequence_id": measurement.sequence_id,
-        "sync_timestamp_ns": measurement.sync_timestamp_ns,
-        "origin_timestamp_ns": measurement.origin_timestamp_ns,
-        "correction_ns": round(measurement.correction_ns, 3),
-        "raw_offset_ns": round(measurement.raw_offset_ns, 3),
-        "path_delay_ns": (
-            round(measurement.path_delay_ns, 3)
-            if measurement.path_delay_ns is not None
-            else None
-        ),
-        "offset_ns": (
-            round(measurement.offset_ns, 3)
-            if measurement.offset_ns is not None
-            else None
-        ),
-    }
-
-
 def format_pdelay_measurement(
     measurement, palette: Optional[Palette] = None
 ) -> str:
@@ -1197,70 +690,24 @@ def format_pdelay_measurement(
     )
 
 
-def _pdelay_measurement_stats(
-    measurements: Sequence[PdelayMeasurement],
-) -> Dict[str, Any]:
-    delays = [
-        m.propagation_delay_ns
-        for m in measurements
-        if m.propagation_delay_ns is not None
-    ]
-    ratios = [
-        m.neighbor_rate_ratio
-        for m in measurements
-        if m.neighbor_rate_ratio is not None
-    ]
-    return {
-        "count": len(measurements),
-        "mean_propagation_delay_ns": (
-            round(sum(delays) / len(delays), 3) if delays else None
-        ),
-        "last_propagation_delay_ns": round(delays[-1], 3) if delays else None,
-        "mean_rate_ratio": (round(sum(ratios) / len(ratios), 12) if ratios else None),
-        "last_rate_ratio": round(ratios[-1], 12) if ratios else None,
-    }
+def format_sync_offset(measurement, palette: Optional[Palette] = None) -> str:
+    """One line describing a Sync/Follow_Up slave-master offset estimate."""
 
-
-def _pdelay_measurement_dict(measurement) -> Dict[str, Any]:
-    return {
-        "domain": measurement.domain,
-        "requester_clock_identity": format_clock_identity(
-            measurement.requester_clock_identity
-        ),
-        "requester_port_number": measurement.requester_port_number,
-        "responder_clock_identity": format_clock_identity(
-            measurement.responder_clock_identity
-        ),
-        "responder_port_number": measurement.responder_port_number,
-        "sequence_id": measurement.sequence_id,
-        "two_step": measurement.two_step,
-        "propagation_delay_ns": (
-            round(measurement.propagation_delay_ns, 3)
-            if measurement.propagation_delay_ns is not None
-            else None
-        ),
-        "neighbor_rate_ratio": (
-            round(measurement.neighbor_rate_ratio, 12)
-            if measurement.neighbor_rate_ratio is not None
-            else None
-        ),
-        "rate_ratio_raw": (
-            round(measurement.rate_ratio_raw, 12)
-            if measurement.rate_ratio_raw is not None
-            else None
-        ),
-        "t1_ns": measurement.t1_ns,
-        "t2_ns": measurement.t2_ns,
-        "t3_ns": measurement.t3_ns,
-        "t4_ns": measurement.t4_ns,
-        "round_trip_ns": measurement.round_trip_ns,
-        "turnaround_ns": measurement.turnaround_ns,
-        "one_step_turnaround_ns": (
-            round(measurement.one_step_turnaround_ns, 3)
-            if measurement.one_step_turnaround_ns is not None
-            else None
-        ),
-    }
+    pal = palette or Palette(False)
+    clock = format_clock_identity(measurement.clock_identity)
+    offset = measurement.offset_ns
+    offset_text = f"{offset:.1f} ns" if offset is not None else "n/a"
+    if measurement.path_delay_used:
+        detail = f"path delay {measurement.path_delay_ns:.1f} ns"
+    else:
+        detail = f"path delay unknown, raw offset {measurement.raw_offset_ns:.1f} ns"
+    if measurement.correction_ns:
+        detail += f", correction {measurement.correction_ns:.1f} ns"
+    return (
+        f"Offset sync {pal.cyan(clock)} port {measurement.port_number}"
+        f" seq {measurement.sequence_id} (domain {measurement.domain}):"
+        f" slave-master offset {offset_text} ({detail})"
+    )
 
 
 def format_summary(
@@ -1387,65 +834,6 @@ def format_summary(
     return pal.dim(text)
 
 
-def _sequence_error_dict(error: SequenceError) -> Dict[str, Any]:
-    return {
-        "kind": error.kind,
-        "message_type": error.message_type,
-        "name": message_type_name(error.message_type),
-        "expected": error.expected,
-        "actual": error.actual,
-        "timestamp": round(error.timestamp, 6),
-        "source_clock_identity": (
-            format_clock_identity(error.source_clock_identity)
-            if error.source_clock_identity is not None
-            else None
-        ),
-        "source_port_number": error.source_port_number,
-    }
-
-
-def _timing_error_dict(error: TimingError) -> Dict[str, Any]:
-    return {
-        "kind": error.kind,
-        "message_type": error.message_type,
-        "name": message_type_name(error.message_type),
-        "sequence_id": error.sequence_id,
-        "expected_seconds": error.expected,
-        "actual_seconds": error.actual,
-        "tolerance": error.tolerance,
-        "timestamp": round(error.timestamp, 6),
-        "source_clock_identity": (
-            format_clock_identity(error.source_clock_identity)
-            if error.source_clock_identity is not None
-            else None
-        ),
-        "source_port_number": error.source_port_number,
-    }
-
-
-def _protocol_error_dict(error: ProtocolError) -> Dict[str, Any]:
-    return {
-        "kind": error.kind,
-        "message_type": error.message_type,
-        "name": message_type_name(error.message_type),
-        "sequence_id": error.sequence_id,
-        "detail": error.detail,
-        "timestamp": round(error.timestamp, 6),
-        "source_clock_identity": (
-            format_clock_identity(error.source_clock_identity)
-            if error.source_clock_identity is not None
-            else None
-        ),
-        "source_port_number": error.source_port_number,
-    }
-
-
-def _results_as_dict(stats: PtpStats) -> Dict[str, Any]:
-    from .results import build_report
-
-    return build_report(stats).as_dict()
-
-
 def stats_as_dict(
     stats: PtpStats,
     *,
@@ -1458,6 +846,7 @@ def stats_as_dict(
     """Build the machine readable representation used by ``--json``."""
 
     message_types = stats.message_types()
+    report = build_report(stats)
     clocks: List[Dict[str, Any]] = []
 
     for clock in stats.clocks.values():
@@ -1497,296 +886,11 @@ def stats_as_dict(
             },
         }
 
-        pdelay = stats.pdelay.get(clock.clock_identity)
-        if pdelay is not None:
-            entry["pdelay_sequence"] = {
-                "requests": pdelay.requests,
-                "responses": pdelay.responses,
-                "follow_ups": pdelay.followups,
-                "errors": [
-                    _sequence_error_dict(error) for error in pdelay.errors
-                ],
-            }
-
-        measurements = stats.pdelay_measurements_for(clock.clock_identity)
-        if measurements:
-            entry["pdelay_measurements"] = {
-                **_pdelay_measurement_stats(measurements),
-                "exchanges": [
-                    _pdelay_measurement_dict(m) for m in measurements
-                ],
-            }
-
-        sync_state = stats.sync.get(clock.clock_identity)
-        if sync_state is not None:
-            entry["sync_sequence"] = {
-                "syncs": sync_state.syncs,
-                "follow_ups": sync_state.followups,
-                "errors": [
-                    _sequence_error_dict(error)
-                    for error in sync_state.errors
-                ],
-            }
-            if (
-                sync_state.interval_checks
-                or sync_state.two_step_syncs
-                or sync_state.timing_errors
-            ):
-                sync_wire_errors = [
-                    error
-                    for error in sync_state.timing_errors
-                    if error.kind != "sync_follow_up_origin"
-                ]
-                entry["sync_timing"] = {
-                    "intervals": sync_state.interval_checks,
-                    "interval_target": stats.sync_interval,
-                    "interval_targets": _sync_interval_targets(sync_state),
-                    "two_step_syncs": sync_state.two_step_syncs,
-                    "two_step_follow_ups": sync_state.two_step_followups,
-                    "errors": [
-                        _timing_error_dict(error)
-                        for error in sync_wire_errors
-                    ],
-                }
-
-            sync_origin_errors = [
-                error
-                for error in sync_state.timing_errors
-                if error.kind == "sync_follow_up_origin"
-            ]
-            if (
-                sync_state.origin_interval_checks
-                or sync_origin_errors
-            ):
-                entry["sync_follow_up_time"] = {
-                    "intervals": sync_state.origin_interval_checks,
-                    "interval_target": stats.sync_interval,
-                    "interval_targets": _sync_interval_targets(
-                        sync_state, origin=True
-                    ),
-                    "errors": [
-                        _timing_error_dict(error)
-                        for error in sync_origin_errors
-                    ],
-                }
-
-            if sync_state.protocol_errors or sync_state.protocol_warnings:
-                entry["sync_protocol"] = {
-                    "errors": [
-                        _protocol_error_dict(error)
-                        for error in sync_state.protocol_errors
-                    ],
-                }
-                if sync_state.protocol_warnings:
-                    entry["sync_protocol"]["warnings"] = [
-                        _protocol_error_dict(error)
-                        for error in sync_state.protocol_warnings
-                    ]
-
-        offsets = stats.sync_offsets_for(clock.clock_identity)
-        if offsets:
-            entry["sync_offset"] = {
-                **_sync_offset_stats(offsets),
-                "exchanges": [_sync_offset_dict(m) for m in offsets],
-            }
-
-        pdelay_two_step = stats.pdelay_two_step.get(
-            clock.clock_identity
-        )
-        pdelay_timestamps = stats.pdelay_timestamps.get(
-            clock.clock_identity
-        )
-        pdelay_timing_errors: List[TimingError] = []
-        if pdelay is not None:
-            pdelay_timing_errors.extend(pdelay.timing_errors)
-        if pdelay_two_step is not None:
-            pdelay_timing_errors.extend(pdelay_two_step.errors)
-
-        pdelay_interval_checks = (
-            pdelay.interval_checks if pdelay is not None else 0
-        )
-        pdelay_two_step_responses = (
-            pdelay_two_step.responses
-            if pdelay_two_step is not None
-            else 0
-        )
-        pdelay_two_step_followups = (
-            pdelay_two_step.followups
-            if pdelay_two_step is not None
-            else 0
-        )
-        if (
-            pdelay_interval_checks
-            or pdelay_two_step_responses
-            or pdelay_timing_errors
-        ):
-            entry["pdelay_timing"] = {
-                "intervals": pdelay_interval_checks,
-                "interval_target": stats.pdelay_interval,
-                "interval_targets": (
-                    _pdelay_interval_targets(pdelay)
-                    if pdelay is not None
-                    else []
-                ),
-                "two_step_responses": pdelay_two_step_responses,
-                "two_step_follow_ups": pdelay_two_step_followups,
-                "errors": [
-                    _timing_error_dict(error)
-                    for error in pdelay_timing_errors
-                ],
-            }
-
-        if pdelay_timestamps is not None:
-            receipt_errors = [
-                error
-                for error in pdelay_timestamps.errors
-                if error.kind == "pdelay_request_receipt"
-            ]
-            origin_errors = [
-                error
-                for error in pdelay_timestamps.errors
-                if error.kind == "pdelay_response_origin"
-            ]
-            if (
-                pdelay_timestamps.request_receipt_checks
-                or receipt_errors
-            ):
-                entry["pdelay_request_receipt_time"] = {
-                    "intervals": pdelay_timestamps.request_receipt_checks,
-                    "interval_target": stats.pdelay_interval,
-                    "interval_targets": _pdelay_interval_targets(
-                        pdelay_timestamps
-                    ),
-                    "errors": [
-                        _timing_error_dict(error)
-                        for error in receipt_errors
-                    ],
-                }
-            if (
-                pdelay_timestamps.response_origin_checks
-                or origin_errors
-            ):
-                entry["pdelay_response_origin_time"] = {
-                    "intervals": pdelay_timestamps.response_origin_checks,
-                    "interval_target": stats.pdelay_interval,
-                    "interval_targets": _pdelay_interval_targets(
-                        pdelay_timestamps
-                    ),
-                    "errors": [
-                        _timing_error_dict(error)
-                        for error in origin_errors
-                    ],
-                }
-
-        if pdelay is not None and pdelay.protocol_errors:
-            entry["pdelay_protocol"] = {
-                "errors": [
-                    _protocol_error_dict(error)
-                    for error in pdelay.protocol_errors
-                ],
-            }
-
-        header_state = stats.header_fields.get(clock.clock_identity)
-        if header_state is not None:
-            entry["header_fields"] = {
-                "major_sdo_id": header_state.major_sdo_id,
-                "minor_version_ptp": header_state.minor_version_ptp,
-                "domain_number": header_state.domain_number,
-                "version_ptp": header_state.version_ptp,
-                "messages": header_state.messages,
-                "consistent": not header_state.mismatches,
-                "mismatches": [
-                    {
-                        "field": mismatch.field,
-                        "expected": mismatch.expected,
-                        "actual": mismatch.actual,
-                        "timestamp": round(mismatch.timestamp, 6),
-                        "sequence_id": mismatch.sequence_id,
-                        "message_type": mismatch.message_type,
-                        "name": message_type_name(
-                            mismatch.message_type
-                        ),
-                    }
-                    for mismatch in header_state.mismatches
-                ],
-            }
-
-        sanity_clock_states = [
-            state
-            for (domain, sanity_clock), state in stats.message_sanity.items()
-            if sanity_clock == clock.clock_identity
-        ]
-        if sanity_clock_states:
-            entry["message_sanity"] = {
-                "messages": sum(s.messages for s in sanity_clock_states),
-                "length_errors": [
-                    _protocol_error_dict(error)
-                    for state in sanity_clock_states
-                    for error in state.length_errors
-                ],
-                "correction_errors": [
-                    _protocol_error_dict(error)
-                    for state in sanity_clock_states
-                    for error in state.correction_errors
-                ],
-                "identity_warnings": [
-                    _protocol_error_dict(error)
-                    for state in sanity_clock_states
-                    for error in state.identity_warnings
-                ],
-            }
-
-        announce_states = [
-            (key, state)
-            for key, state in stats.announce.items()
-            if key[1] == clock.clock_identity
-        ]
-        if announce_states:
-            entry["announce"] = {
-                "tx": clock.tx.get(11, 0),
-                "rx": stats.rx_count(clock, 11),
-                "messages": sum(s.count for _, s in announce_states),
-                "interval_checks": sum(s.interval_checks for _, s in announce_states),
-                "interval_targets": [
-                    {
-                        "port": key[2],
-                        "seconds": state.expected_interval,
-                        "source": state.interval_source,
-                        "log_message_interval": state.interval_log,
-                    }
-                    for key, state in announce_states
-                    if state.expected_interval is not None
-                ],
-                "timing_errors": [
-                    _timing_error_dict(e)
-                    for _, s in announce_states
-                    for e in s.timing_errors
-                ],
-                "protocol_errors": [
-                    err for _, s in announce_states for err in s.protocol_errors
-                ],
-                "sequence_warnings": [
-                    _protocol_error_dict(warning)
-                    for _, s in announce_states
-                    for warning in s.sequence_warnings
-                ],
-                "ports": [
-                    {
-                        "domain": key[0],
-                        "port": key[2],
-                        "messages": s.count,
-                        "last_log_message_interval": s.last_log_interval,
-                        "grandmaster_identity": (
-                            format_clock_identity(s.last_gm_identity)
-                            if s.last_gm_identity is not None
-                            else None
-                        ),
-                        "steps_removed": s.last_steps_removed,
-                        "time_source": s.last_time_source,
-                    }
-                    for key, s in sorted(announce_states)
-                ],
-            }
+        clock_report = report.clock_report(clock.clock_identity)
+        if clock_report is not None:
+            for check in clock_report.checks:
+                if check.json_key is not None:
+                    entry[check.json_key] = check.json_data
 
         clocks.append(entry)
 
@@ -1872,7 +976,7 @@ def stats_as_dict(
             stats.pdelay_measurements
         ),
         "sync_offset": _sync_offset_stats(stats.sync_offsets),
-        "results": _results_as_dict(stats),
+        "results": report.as_dict(),
         **(
             {"diagnostics": _diagnostics_as_dict(stats)}
             if debug

@@ -16,8 +16,9 @@ Analysis architecture
   being hard-coded in PtpStats.
 - Export the library API from the package (analyze_packets/analyze_capture)
   and return a report object (PtpStats + ResultReport) rather than raw stats.
-- Finish unifying text/JSON rendering on the shared CheckResult/ResultReport
-  model; render.py still formats the per-clock table and JSON separately.
+- Derive the global results checks from the per-clock ClockReports instead of
+  recomputing a few aggregates in build_report (per-clock table and JSON are
+  already unified on the shared CheckResult model).
 
 Validation / correctness
 - Validate TLV chains inside Follow_Up/Signaling/Management messages (message
