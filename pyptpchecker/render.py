@@ -25,6 +25,103 @@ def _counted(count: int, singular: str, plural: Optional[str] = None) -> str:
     return f"{count} {noun}"
 
 
+def _interval_text(targets: List[Dict[str, Any]]) -> str:
+    parts: List[str] = []
+    seen = set()
+    for target in sorted(targets, key=lambda item: item["seconds"]):
+        key = (
+            round(target["seconds"], 12),
+            target["source"],
+            target.get("log_message_interval"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        text = f"~{target['seconds']:g} s"
+        if (
+            target["source"] == "logMessageInterval"
+            and target.get("log_message_interval") is not None
+        ):
+            text += (
+                f" (logMessageInterval "
+                f"{target['log_message_interval']})"
+            )
+        else:
+            text += " (configured fallback)"
+        parts.append(text)
+    return ", ".join(parts) if parts else "unavailable"
+
+
+def _sync_interval_targets(state, origin: bool = False):
+    mapping = (
+        state.origin_interval_by_port if origin else state.interval_by_port
+    )
+    sources = (
+        state.origin_interval_source_by_port
+        if origin
+        else state.interval_source_by_port
+    )
+    logs = (
+        state.origin_interval_log_by_port
+        if origin
+        else state.interval_log_by_port
+    )
+    return [
+        {
+            "port": port,
+            "seconds": seconds,
+            "source": sources.get(port, "config"),
+            "log_message_interval": logs.get(port),
+        }
+        for port, seconds in mapping.items()
+    ]
+
+
+def _pdelay_interval_targets(state):
+    return [
+        {
+            "port": port,
+            "seconds": seconds,
+            "source": state.interval_source_by_port.get(port, "config"),
+            "log_message_interval": state.interval_log_by_port.get(port),
+        }
+        for port, seconds in state.interval_by_port.items()
+    ]
+
+
+def _dedupe_targets(targets):
+    seen = set()
+    result = []
+    for target in targets:
+        key = (
+            target["port"],
+            round(target["seconds"], 12),
+            target["source"],
+            target.get("log_message_interval"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(target)
+    return result
+
+
+def _all_sync_targets(stats: PtpStats, origin: bool = False):
+    targets = []
+    for state in stats.sync_by_domain.values():
+        targets.extend(_sync_interval_targets(state, origin=origin))
+    return _dedupe_targets(targets)
+
+
+def _all_pdelay_targets(stats: PtpStats):
+    targets = []
+    for pdelay_state in stats.pdelay_by_domain.values():
+        targets.extend(_pdelay_interval_targets(pdelay_state))
+    for timestamp_state in stats.pdelay_analyzer.timestamps.values():
+        targets.extend(_pdelay_interval_targets(timestamp_state))
+    return _dedupe_targets(targets)
+
+
 def _sequence_error_lines(
     errors: List[SequenceError], pal: "Palette"
 ) -> List[str]:
@@ -268,7 +365,7 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             if sync_state.interval_checks:
                 parts.append(
                     f"{_counted(sync_state.interval_checks, 'interval')} "
-                    f"at ~{stats.sync_interval:.3f} s"
+                    f"at {_interval_text(_sync_interval_targets(sync_state))}"
                 )
             if sync_state.two_step_syncs:
                 parts.append(
@@ -298,7 +395,8 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             ):
                 origin_details = (
                     f"{_counted(sync_state.origin_interval_checks, 'interval')} "
-                    f"at ~{stats.sync_interval:.3f} s"
+                    f"at "
+                    f"{_interval_text(_sync_interval_targets(sync_state, origin=True))}"
                 )
                 if sync_origin_errors:
                     lines.append(
@@ -389,7 +487,8 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             if pdelay_interval_checks:
                 parts.append(
                     f"{_counted(pdelay_interval_checks, 'interval')} "
-                    f"at ~{stats.pdelay_interval:.3f} s"
+                    f"at "
+                    f"{_interval_text(_pdelay_interval_targets(pdelay))}"
                 )
             if pdelay_two_step_responses:
                 parts.append(
@@ -431,7 +530,8 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             ):
                 receipt_details = (
                     f"{_counted(pdelay_timestamps.request_receipt_checks, 'interval')} "
-                    f"at ~{stats.pdelay_interval:.3f} s"
+                    f"at "
+                    f"{_interval_text(_pdelay_interval_targets(pdelay_timestamps))}"
                 )
                 if receipt_errors:
                     lines.append(
@@ -458,7 +558,8 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             ):
                 origin_details = (
                     f"{_counted(pdelay_timestamps.response_origin_checks, 'interval')} "
-                    f"at ~{stats.pdelay_interval:.3f} s"
+                    f"at "
+                    f"{_interval_text(_pdelay_interval_targets(pdelay_timestamps))}"
                 )
                 if origin_errors:
                     lines.append(
@@ -548,6 +649,19 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             detail = f"{_counted(announce_count, 'message')}"
             if interval_checks:
                 detail += f", {_counted(interval_checks, 'interval check')}"
+            announce_targets = [
+                {
+                    "seconds": s.expected_interval,
+                    "source": s.interval_source,
+                    "log_message_interval": s.interval_log,
+                }
+                for _, s in announce_states
+                if s.expected_interval is not None
+            ]
+            if announce_targets:
+                detail += (
+                    f", interval {_interval_text(announce_targets)}"
+                )
             if proto_errors or timing_errors:
                 err_count = len(proto_errors) + len(timing_errors)
                 lines.append(
@@ -730,6 +844,10 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "timing_errors": len(sync.timing_errors),
                 "protocol_errors": len(sync.protocol_errors),
                 "warnings": len(sync.protocol_warnings),
+                "interval_targets": _sync_interval_targets(sync),
+                "origin_interval_targets": _sync_interval_targets(
+                    sync, origin=True
+                ),
             }
         pdelay = stats.pdelay_by_domain.get((domain, clock))
         if pdelay is not None:
@@ -741,6 +859,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "sequence_errors": len(pdelay.errors),
                 "timing_errors": len(pdelay.timing_errors),
                 "protocol_errors": len(pdelay.protocol_errors),
+                "interval_targets": _pdelay_interval_targets(pdelay),
             }
         two_step = stats.pdelay_analyzer.two_step.get((domain, clock))
         if two_step is not None:
@@ -763,6 +882,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "request_receipt_checks": timestamps.request_receipt_checks,
                 "response_origin_checks": timestamps.response_origin_checks,
                 "errors": len(timestamps.errors),
+                "interval_targets": _pdelay_interval_targets(timestamps),
             }
         announce = [
             {
@@ -774,6 +894,8 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "protocol_errors": len(state.protocol_errors),
                 "sequence_warnings": len(state.sequence_warnings),
                 "last_log_message_interval": state.last_log_interval,
+                "expected_interval": state.expected_interval,
+                "interval_source": state.interval_source,
                 "last_grandmaster_identity": (
                     format_clock_identity(state.last_gm_identity)
                     if state.last_gm_identity is not None
@@ -872,7 +994,8 @@ def format_diagnostics(
                 f"errors seq {sync['sequence_errors']}, "
                 f"timing {sync['timing_errors']}, "
                 f"protocol {sync['protocol_errors']}, "
-                f"warnings {sync['warnings']}"
+                f"warnings {sync['warnings']}, "
+                f"interval {_interval_text(sync['interval_targets'])}"
             )
         pdelay = scope.get("pdelay_requester")
         if pdelay:
@@ -883,7 +1006,8 @@ def format_diagnostics(
                 f"{pdelay['interval_checks']} intervals; "
                 f"errors seq {pdelay['sequence_errors']}, "
                 f"timing {pdelay['timing_errors']}, "
-                f"protocol {pdelay['protocol_errors']}"
+                f"protocol {pdelay['protocol_errors']}, "
+                f"interval {_interval_text(pdelay['interval_targets'])}"
             )
         responder = scope.get("pdelay_responder")
         if responder:
@@ -898,7 +1022,8 @@ def format_diagnostics(
                 f"    pdelay timestamps: "
                 f"{timestamps['request_receipt_checks']} requestReceipt, "
                 f"{timestamps['response_origin_checks']} responseOrigin; "
-                f"errors {timestamps['errors']}"
+                f"errors {timestamps['errors']}, "
+                f"interval {_interval_text(timestamps['interval_targets'])}"
             )
         sanity = scope.get("sanity")
         if sanity:
@@ -926,6 +1051,19 @@ def format_diagnostics(
                 f"protocol {announce['protocol_errors']}, "
                 f"sequence warnings {announce['sequence_warnings']}"
             )
+            if announce["expected_interval"] is not None:
+                announce_text = _interval_text(
+                    [
+                        {
+                            "seconds": announce["expected_interval"],
+                            "source": announce["interval_source"],
+                            "log_message_interval": announce[
+                                "last_log_message_interval"
+                            ],
+                        }
+                    ]
+                )
+                lines[-1] += f"; interval {announce_text}"
 
     exchanges = data["pdelay_exchanges"]
     if exchanges:
@@ -1402,6 +1540,7 @@ def stats_as_dict(
                 entry["sync_timing"] = {
                     "intervals": sync_state.interval_checks,
                     "interval_target": stats.sync_interval,
+                    "interval_targets": _sync_interval_targets(sync_state),
                     "two_step_syncs": sync_state.two_step_syncs,
                     "two_step_follow_ups": sync_state.two_step_followups,
                     "errors": [
@@ -1422,6 +1561,9 @@ def stats_as_dict(
                 entry["sync_follow_up_time"] = {
                     "intervals": sync_state.origin_interval_checks,
                     "interval_target": stats.sync_interval,
+                    "interval_targets": _sync_interval_targets(
+                        sync_state, origin=True
+                    ),
                     "errors": [
                         _timing_error_dict(error)
                         for error in sync_origin_errors
@@ -1481,6 +1623,11 @@ def stats_as_dict(
             entry["pdelay_timing"] = {
                 "intervals": pdelay_interval_checks,
                 "interval_target": stats.pdelay_interval,
+                "interval_targets": (
+                    _pdelay_interval_targets(pdelay)
+                    if pdelay is not None
+                    else []
+                ),
                 "two_step_responses": pdelay_two_step_responses,
                 "two_step_follow_ups": pdelay_two_step_followups,
                 "errors": [
@@ -1507,6 +1654,9 @@ def stats_as_dict(
                 entry["pdelay_request_receipt_time"] = {
                     "intervals": pdelay_timestamps.request_receipt_checks,
                     "interval_target": stats.pdelay_interval,
+                    "interval_targets": _pdelay_interval_targets(
+                        pdelay_timestamps
+                    ),
                     "errors": [
                         _timing_error_dict(error)
                         for error in receipt_errors
@@ -1519,6 +1669,9 @@ def stats_as_dict(
                 entry["pdelay_response_origin_time"] = {
                     "intervals": pdelay_timestamps.response_origin_checks,
                     "interval_target": stats.pdelay_interval,
+                    "interval_targets": _pdelay_interval_targets(
+                        pdelay_timestamps
+                    ),
                     "errors": [
                         _timing_error_dict(error)
                         for error in origin_errors
@@ -1594,6 +1747,16 @@ def stats_as_dict(
                 "rx": stats.rx_count(clock, 11),
                 "messages": sum(s.count for _, s in announce_states),
                 "interval_checks": sum(s.interval_checks for _, s in announce_states),
+                "interval_targets": [
+                    {
+                        "port": key[2],
+                        "seconds": state.expected_interval,
+                        "source": state.interval_source,
+                        "log_message_interval": state.interval_log,
+                    }
+                    for key, state in announce_states
+                    if state.expected_interval is not None
+                ],
                 "timing_errors": [
                     _timing_error_dict(e)
                     for _, s in announce_states
@@ -1683,6 +1846,7 @@ def stats_as_dict(
         "sync_timing": {
             "intervals": stats.sync_interval_count,
             "interval_target": stats.sync_interval,
+            "interval_targets": _all_sync_targets(stats),
             "two_step_syncs": stats.sync_two_step_count,
             "two_step_follow_ups": stats.sync_two_step_followup_count,
             "errors": stats.sync_timing_error_count,
@@ -1690,6 +1854,7 @@ def stats_as_dict(
         "sync_follow_up_time": {
             "intervals": stats.sync_origin_interval_count,
             "interval_target": stats.sync_interval,
+            "interval_targets": _all_sync_targets(stats, origin=True),
             "errors": stats.sync_origin_error_count,
         },
         "message_sanity": {
@@ -1716,6 +1881,7 @@ def stats_as_dict(
         "pdelay_timing": {
             "intervals": stats.pdelay_interval_count,
             "interval_target": stats.pdelay_interval,
+            "interval_targets": _all_pdelay_targets(stats),
             "two_step_responses": stats.pdelay_two_step_count,
             "two_step_follow_ups": stats.pdelay_two_step_followup_count,
             "errors": stats.pdelay_timing_error_count,
@@ -1723,11 +1889,13 @@ def stats_as_dict(
         "pdelay_request_receipt_time": {
             "intervals": stats.pdelay_request_receipt_interval_count,
             "interval_target": stats.pdelay_interval,
+            "interval_targets": _all_pdelay_targets(stats),
             "errors": stats.pdelay_request_receipt_error_count,
         },
         "pdelay_response_origin_time": {
             "intervals": stats.pdelay_response_origin_interval_count,
             "interval_target": stats.pdelay_interval,
+            "interval_targets": _all_pdelay_targets(stats),
             "errors": stats.pdelay_response_origin_error_count,
         },
         "header_fields": {

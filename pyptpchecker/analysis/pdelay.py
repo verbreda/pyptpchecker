@@ -17,7 +17,7 @@ from ..model import (
     TimingError,
     format_clock_identity,
 )
-from .common import timestamp_delta_ns
+from .common import resolve_interval, timestamp_delta_ns
 
 
 @dataclass
@@ -74,6 +74,10 @@ class PdelayState:
     pending_by_port: Dict[int, List[PendingPdelay]] = field(default_factory=dict)
     timing_errors: List[TimingError] = field(default_factory=list)
     interval_checks: int = 0
+    interval_by_port: Dict[int, float] = field(default_factory=dict)
+    interval_source_by_port: Dict[int, str] = field(default_factory=dict)
+    interval_log_by_port: Dict[int, Optional[int]] = field(default_factory=dict)
+    last_expected_by_port: Dict[int, float] = field(default_factory=dict)
     peer_by_port: Dict[int, Tuple[bytes, int]] = field(default_factory=dict)
     protocol_errors: List[ProtocolError] = field(default_factory=list)
     measurements: List[PdelayMeasurement] = field(default_factory=list)
@@ -104,6 +108,10 @@ class PdelayTimestampState:
 
     request_receipt_checks: int = 0
     response_origin_checks: int = 0
+    interval_by_port: Dict[int, float] = field(default_factory=dict)
+    interval_source_by_port: Dict[int, str] = field(default_factory=dict)
+    interval_log_by_port: Dict[int, Optional[int]] = field(default_factory=dict)
+    last_expected_by_port: Dict[int, float] = field(default_factory=dict)
     last_request_receipt_by_port: Dict[int, int] = field(default_factory=dict)
     last_request_receipt_sequence_by_port: Dict[int, int] = field(
         default_factory=dict
@@ -640,7 +648,20 @@ class PdelayAnalyzer:
             self._check_origin_after_receipt(
                 state, message, value, timestamp
             )
+        expected, source, log_interval = self._requester_interval(
+            message.domain, message
+        )
+        state.interval_by_port[message.port_number] = expected
+        state.interval_source_by_port[message.port_number] = source
+        state.interval_log_by_port[message.port_number] = log_interval
+        previous_expected = state.last_expected_by_port.get(
+            message.port_number
+        )
+        state.last_expected_by_port[message.port_number] = expected
+
         if previous is None:
+            return
+        if previous_expected is not None and previous_expected != expected:
             return
 
         if message_type == PDELAY_RESP:
@@ -658,7 +679,7 @@ class PdelayAnalyzer:
                     kind=kind_negative,
                     message_type=message_type,
                     timestamp=timestamp,
-                    expected=self.config.pdelay_interval,
+                    expected=expected,
                     actual=delta_ns / 1_000_000_000.0,
                     tolerance=self.config.tolerance,
                     sequence_id=message.sequence_id,
@@ -669,15 +690,15 @@ class PdelayAnalyzer:
             return
 
         actual = delta_ns / 1_000_000_000.0
-        lower = self.config.pdelay_interval * (1.0 - self.config.tolerance)
-        upper = self.config.pdelay_interval * (1.0 + self.config.tolerance)
+        lower = expected * (1.0 - self.config.tolerance)
+        upper = expected * (1.0 + self.config.tolerance)
         if actual < lower or actual > upper:
             state.errors.append(
                 TimingError(
                     kind=kind,
                     message_type=message_type,
                     timestamp=timestamp,
-                    expected=self.config.pdelay_interval,
+                    expected=expected,
                     actual=actual,
                     tolerance=self.config.tolerance,
                     sequence_id=message.sequence_id,
@@ -717,25 +738,64 @@ class PdelayAnalyzer:
                 )
             )
 
+    def _requester_interval(
+        self, domain: int, message: PtpMessage
+    ) -> Tuple[float, str, Optional[int]]:
+        """Interval of the requesting port, used for responder timestamp checks."""
+
+        requester = message.requesting_clock_identity
+        requester_port = message.requesting_port_number
+        if requester is not None and requester_port is not None:
+            state = self.states.get((domain, requester))
+            if state is not None and requester_port in state.interval_by_port:
+                return (
+                    state.interval_by_port[requester_port],
+                    state.interval_source_by_port.get(
+                        requester_port, "config"
+                    ),
+                    state.interval_log_by_port.get(requester_port),
+                )
+        return (
+            float(self.config.pdelay_interval),
+            "config",
+            None,
+        )
+
     def _check_interval(
         self, message: PtpMessage, timestamp: float, previous_timestamp: Optional[float]
     ) -> None:
-        if message.message_type != PDELAY_REQ or previous_timestamp is None:
+        if message.message_type != PDELAY_REQ:
             return
         state = self.states.get((message.domain, message.clock_identity))
         if state is None:
             return
+        expected, source = resolve_interval(
+            message.log_message_interval,
+            self.config.pdelay_interval,
+            self.config.auto_interval,
+        )
+        port = message.port_number
+        state.interval_by_port[port] = expected
+        state.interval_source_by_port[port] = source
+        state.interval_log_by_port[port] = message.log_message_interval
+        previous_expected = state.last_expected_by_port.get(port)
+        state.last_expected_by_port[port] = expected
+        if previous_timestamp is None:
+            return
+        if previous_expected is not None and previous_expected != expected:
+            return
+
         state.interval_checks += 1
         actual = timestamp - previous_timestamp
-        lower = self.config.pdelay_interval * (1.0 - self.config.tolerance)
-        upper = self.config.pdelay_interval * (1.0 + self.config.tolerance)
+        lower = expected * (1.0 - self.config.tolerance)
+        upper = expected * (1.0 + self.config.tolerance)
         if actual < lower or actual > upper:
             state.timing_errors.append(
                 TimingError(
                     kind="pdelay_interval",
                     message_type=message.message_type,
                     timestamp=timestamp,
-                    expected=self.config.pdelay_interval,
+                    expected=expected,
                     actual=actual,
                     tolerance=self.config.tolerance,
                     source_clock_identity=message.clock_identity,

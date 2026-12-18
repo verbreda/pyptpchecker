@@ -33,8 +33,9 @@ pyptpchecker -i eth0 --tstamp-type host-hiprec
     --tstamp-type TYPE  auto|adapter|host|host-hiprec|host-lowprec
     --timeout MS        live read timeout in milliseconds (default 500)
     --interval SECONDS  live display refresh interval (default 1.0; 0 = off)
-    --sync-interval S   expected Sync interval (default 0.125 s)
-    --pdelay-interval S expected Pdelay_Req interval (default 1.0 s)
+    --sync-interval S   fallback Sync interval (default 0.125 s)
+    --pdelay-interval S fallback Pdelay_Req interval (default 1.0 s)
+    --no-auto-interval  use fallback intervals instead of logMessageInterval
     --follow-up-timeout MS  two-step Follow_Up timeout (default 10 ms)
     --tolerance PCT     allowed timing deviation (default 25%)
     --max-correction S  correctionField sanity limit (default 1.0 s)

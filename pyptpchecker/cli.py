@@ -225,14 +225,28 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         type=_positive_float,
         default=0.125,
-        help="expected Sync interval in seconds (default: 0.125)",
+        help=(
+            "fallback Sync interval when logMessageInterval is unusable "
+            "(default: 0.125)"
+        ),
     )
     parser.add_argument(
         "--pdelay-interval",
         metavar="SECONDS",
         type=_positive_float,
         default=1.0,
-        help="expected Pdelay_Req interval in seconds (default: 1.0)",
+        help=(
+            "fallback Pdelay_Req interval when logMessageInterval is unusable "
+            "(default: 1.0)"
+        ),
+    )
+    parser.add_argument(
+        "--no-auto-interval",
+        action="store_true",
+        help=(
+            "use --sync-interval/--pdelay-interval instead of the intervals "
+            "advertised in logMessageInterval"
+        ),
     )
     parser.add_argument(
         "--follow-up-timeout",
@@ -600,6 +614,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         follow_up_timeout=args.follow_up_timeout / 1000.0,
         tolerance=args.tolerance / 100.0,
         correction_limit_ns=args.max_correction * 1_000_000_000.0,
+        auto_interval=not args.no_auto_interval,
         strict=args.strict,
     )
     stats = PtpStats(config=config)

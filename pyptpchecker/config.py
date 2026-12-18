@@ -24,6 +24,9 @@ class AnalysisConfig:
     max_offset_step_ns: float = 1_000_000.0  # 1 ms
     rate_ratio_min: float = 0.5
     rate_ratio_max: float = 1.5
+    # Derive nominal intervals from logMessageInterval when usable; the
+    # sync_interval/pdelay_interval values are then fallbacks only.
+    auto_interval: bool = True
     domains: Optional[Set[int]] = None
     # Scope/profile. Only PTPv2 over L2 peer-delay is validated.
     profile: str = "ieee1588-v2-l2-pdelay"
@@ -40,6 +43,7 @@ class AnalysisConfig:
             max_offset_step_ns=self.max_offset_step_ns,
             rate_ratio_min=self.rate_ratio_min,
             rate_ratio_max=self.rate_ratio_max,
+            auto_interval=self.auto_interval,
             domains=set(domains) if domains else None,
             profile=self.profile,
             strict=self.strict,

@@ -236,6 +236,7 @@ class CliTests(unittest.TestCase):
                 str(path),
                 "--sync-interval",
                 "1.0",
+                "--no-auto-interval",
                 "--tolerance",
                 "10",
                 "--follow-up-timeout",
@@ -249,6 +250,77 @@ class CliTests(unittest.TestCase):
         self.assertEqual(data["result"], "pass")
         self.assertEqual(data["sync_timing"]["errors"], 0)
         self.assertEqual(data["sync_follow_up_time"]["errors"], 0)
+
+    def test_auto_detected_intervals(self) -> None:
+        path = self.directory / "auto-interval.pcap"
+        entries = []
+        for index, ts in enumerate((1.0, 1.25, 1.5)):
+            entries.append(
+                (
+                    ts,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=index,
+                            flags=0x0200,
+                            log_message_interval=-2,
+                        )
+                    ),
+                )
+            )
+            entries.append(
+                (
+                    ts + 0.001,
+                    ethernet_frame(
+                        ptp_payload(
+                            8,
+                            clock_identity=MASTER,
+                            sequence_id=index,
+                            origin_timestamp_ns=int(ts * 1_000_000_000),
+                            log_message_interval=-2,
+                        )
+                    ),
+                )
+            )
+        for index, ts in enumerate((2.0, 2.5, 3.0)):
+            entries.append(
+                (
+                    ts,
+                    ethernet_frame(
+                        ptp_payload(
+                            2,
+                            clock_identity=MASTER,
+                            sequence_id=index,
+                            log_message_interval=-1,
+                        )
+                    ),
+                )
+            )
+        write_pcap(path, entries)
+
+        code, stdout, stderr = _run(["-r", str(path)])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("logMessageInterval -2", stdout)
+        self.assertIn("logMessageInterval -1", stdout)
+        self.assertIn("Sync timing: OK", stdout)
+        self.assertIn("Pdelay timing: OK", stdout)
+
+        code, stdout, stderr = _run(["-r", str(path), "--json"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(
+            data["sync_timing"]["interval_targets"][0]["seconds"], 0.25
+        )
+        self.assertEqual(
+            data["sync_timing"]["interval_targets"][0]["source"],
+            "logMessageInterval",
+        )
+        self.assertEqual(
+            data["pdelay_timing"]["interval_targets"][0]["seconds"], 0.5
+        )
+        self.assertEqual(data["sync_timing"]["errors"], 0)
+        self.assertEqual(data["pdelay_timing"]["errors"], 0)
 
     def test_sync_protocol_error_reporting(self) -> None:
         path = self.directory / "sync-protocol.pcap"
@@ -945,6 +1017,15 @@ class CliTests(unittest.TestCase):
         code, stdout, stderr = _run(["-r", str(path), "--json"])
         self.assertEqual(code, 0, stderr)
         data = json.loads(stdout)
+        self.assertIn("interval_targets", data["sync_timing"])
+        for block in (
+            data["sync_timing"],
+            data["pdelay_timing"],
+            data["sync_follow_up_time"],
+            data["pdelay_request_receipt_time"],
+            data["pdelay_response_origin_time"],
+        ):
+            block.pop("interval_targets", None)
         self.assertEqual(
             data["sync_timing"],
             {
@@ -999,6 +1080,14 @@ class CliTests(unittest.TestCase):
             for entry in data["clocks"]
             if entry["clock_identity"] == format_clock_identity(SLAVE)
         )
+        for block in (
+            master["sync_timing"],
+            master["sync_follow_up_time"],
+            slave["pdelay_timing"],
+            slave["pdelay_request_receipt_time"],
+            slave["pdelay_response_origin_time"],
+        ):
+            block.pop("interval_targets", None)
         self.assertEqual(
             master["sync_timing"],
             {

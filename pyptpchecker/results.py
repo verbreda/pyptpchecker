@@ -102,6 +102,86 @@ def _describe(errors: List[object]) -> List[str]:
     return lines
 
 
+def _interval_text(
+    targets: List[Tuple[float, str, Optional[int]]],
+) -> str:
+    parts: List[str] = []
+    seen = set()
+    for seconds, source, log_interval in sorted(targets):
+        key = (round(seconds, 12), source, log_interval)
+        if key in seen:
+            continue
+        seen.add(key)
+        text = f"~{seconds:g} s"
+        if source == "logMessageInterval" and log_interval is not None:
+            text += f" (logMessageInterval {log_interval})"
+        else:
+            text += " (configured fallback)"
+        parts.append(text)
+    return ", ".join(parts) if parts else "unavailable"
+
+
+def _interval_detail(
+    checks: int, targets: List[Tuple[float, str, Optional[int]]]
+) -> str:
+    if not checks:
+        return "no intervals seen"
+    return f"{_plural(checks, 'interval')} at {_interval_text(targets)}"
+
+
+def _sync_interval_targets(stats, origin: bool = False):
+    targets = []
+    for state in stats.sync_by_domain.values():
+        mapping = (
+            state.origin_interval_by_port
+            if origin
+            else state.interval_by_port
+        )
+        sources = (
+            state.origin_interval_source_by_port
+            if origin
+            else state.interval_source_by_port
+        )
+        logs = (
+            state.origin_interval_log_by_port
+            if origin
+            else state.interval_log_by_port
+        )
+        for port, seconds in mapping.items():
+            targets.append(
+                (seconds, sources.get(port, "config"), logs.get(port))
+            )
+    return targets
+
+
+def _pdelay_interval_targets(stats):
+    targets = []
+    for state in stats.pdelay_by_domain.values():
+        for port, seconds in state.interval_by_port.items():
+            targets.append(
+                (
+                    seconds,
+                    state.interval_source_by_port.get(port, "config"),
+                    state.interval_log_by_port.get(port),
+                )
+            )
+    return targets
+
+
+def _pdelay_timestamp_targets(stats):
+    targets = []
+    for state in stats.pdelay_analyzer.timestamps.values():
+        for port, seconds in state.interval_by_port.items():
+            targets.append(
+                (
+                    seconds,
+                    state.interval_source_by_port.get(port, "config"),
+                    state.interval_log_by_port.get(port),
+                )
+            )
+    return targets
+
+
 def _pdelay_warnings(stats) -> List[str]:
     warnings: List[str] = []
     max_delay = stats.config.max_path_delay_ns
@@ -293,9 +373,8 @@ def build_report(stats) -> ResultReport:
         CheckResult(
             name="interval",
             status=_status(interval_checks, len(interval_errors)),
-            detail=(
-                f"{_plural(interval_checks, 'interval')} at "
-                f"~{stats.sync_interval:.3f} s"
+            detail=_interval_detail(
+                interval_checks, _sync_interval_targets(stats)
             ),
             errors=_describe(interval_errors),
         )
@@ -336,9 +415,9 @@ def build_report(stats) -> ResultReport:
         CheckResult(
             name="Follow_Up origin interval",
             status=_status(origin_checks, len(origin_errors)),
-            detail=(
-                f"{_plural(origin_checks, 'interval')} at "
-                f"~{stats.sync_interval:.3f} s"
+            detail=_interval_detail(
+                origin_checks,
+                _sync_interval_targets(stats, origin=True),
             ),
             errors=_describe(origin_errors),
         )
@@ -419,9 +498,9 @@ def build_report(stats) -> ResultReport:
             status=_status(
                 pdelay_interval_checks, len(pdelay_interval_errors)
             ),
-            detail=(
-                f"{_plural(pdelay_interval_checks, 'interval')} at "
-                f"~{stats.pdelay_interval:.3f} s"
+            detail=_interval_detail(
+                pdelay_interval_checks,
+                _pdelay_interval_targets(stats),
             ),
             errors=_describe(pdelay_interval_errors),
         )
@@ -459,9 +538,8 @@ def build_report(stats) -> ResultReport:
         CheckResult(
             name="requestReceipt interval",
             status=_status(receipt_checks, len(receipt_errors)),
-            detail=(
-                f"{_plural(receipt_checks, 'interval')} at "
-                f"~{stats.pdelay_interval:.3f} s"
+            detail=_interval_detail(
+                receipt_checks, _pdelay_timestamp_targets(stats)
             ),
             errors=_describe(receipt_errors),
         )
@@ -480,9 +558,8 @@ def build_report(stats) -> ResultReport:
         CheckResult(
             name="responseOrigin interval",
             status=_status(response_checks, len(response_errors)),
-            detail=(
-                f"{_plural(response_checks, 'interval')} at "
-                f"~{stats.pdelay_interval:.3f} s"
+            detail=_interval_detail(
+                response_checks, _pdelay_timestamp_targets(stats)
             ),
             errors=_describe(response_errors),
         )

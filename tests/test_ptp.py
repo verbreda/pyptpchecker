@@ -1957,6 +1957,7 @@ class PerPortAndProtocolTests(unittest.TestCase):
             pdelay_interval=2.0,
             follow_up_timeout=0.020,
             tolerance=0.10,
+            auto_interval=False,
         )
         self._add(stats, SYNC, 0, 1.000, flags=PTP_FLAG_TWO_STEP)
         self._add(
@@ -2217,3 +2218,217 @@ class NegativeDeltaTests(unittest.TestCase):
         self.assertTrue(
             all(m.propagation_delay_ns is None for m in measurements)
         )
+
+
+class AutoIntervalTests(unittest.TestCase):
+    def _add(self, stats, message_type, sequence, ts, **kwargs):
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    message_type,
+                    clock_identity=kwargs.pop("clock", MASTER),
+                    sequence_id=sequence,
+                    **kwargs,
+                )
+            ),
+            DLT_EN10MB,
+            ts,
+        )
+
+    def test_sync_interval_detected_from_log_interval(self):
+        stats = PtpStats()
+        for index, ts in enumerate((1.0, 1.25, 1.5)):
+            self._add(
+                stats,
+                SYNC,
+                index,
+                ts,
+                flags=PTP_FLAG_TWO_STEP,
+                log_message_interval=-2,
+            )
+            self._add(
+                stats,
+                FOLLOW_UP,
+                index,
+                ts + 0.001,
+                origin_timestamp_ns=int(ts * 1_000_000_000),
+                log_message_interval=-2,
+            )
+        stats.finalize(2.0)
+
+        state = stats.sync[MASTER]
+        self.assertEqual(state.timing_errors, [])
+        self.assertEqual(state.interval_checks, 2)
+        self.assertEqual(state.interval_by_port[1], 0.25)
+        self.assertEqual(
+            state.interval_source_by_port[1], "logMessageInterval"
+        )
+        self.assertEqual(state.interval_log_by_port[1], -2)
+
+    def test_sync_interval_checked_against_detected_value(self):
+        stats = PtpStats()
+        for index, ts in enumerate((1.0, 1.125)):
+            self._add(
+                stats,
+                SYNC,
+                index,
+                ts,
+                flags=PTP_FLAG_TWO_STEP,
+                log_message_interval=-2,  # advertises 250 ms
+            )
+        stats.finalize(2.0)
+        errors = [
+            error
+            for error in stats.sync[MASTER].timing_errors
+            if error.kind == "sync_interval"
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].expected, 0.25)
+
+    def test_pdelay_interval_detected_from_log_interval(self):
+        stats = PtpStats()
+        for index, ts in enumerate((2.0, 2.5, 3.0)):
+            self._add(
+                stats,
+                PDELAY_REQ,
+                index,
+                ts,
+                log_message_interval=-1,  # advertises 500 ms
+            )
+        stats.finalize(4.0)
+        state = stats.pdelay[MASTER]
+        self.assertEqual(state.timing_errors, [])
+        self.assertEqual(state.interval_checks, 2)
+        self.assertEqual(state.interval_by_port[1], 0.5)
+        self.assertEqual(
+            state.interval_source_by_port[1], "logMessageInterval"
+        )
+
+    def test_pdelay_interval_checked_against_detected_value(self):
+        stats = PtpStats()
+        for index, ts in enumerate((2.0, 3.0)):
+            self._add(
+                stats,
+                PDELAY_REQ,
+                index,
+                ts,
+                log_message_interval=-1,
+            )
+        stats.finalize(4.0)
+        errors = stats.pdelay[MASTER].timing_errors
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].kind, "pdelay_interval")
+        self.assertEqual(errors[0].expected, 0.5)
+
+    def test_unusable_log_interval_falls_back_to_config(self):
+        stats = PtpStats()
+        for index, ts in enumerate((1.0, 1.125)):
+            self._add(
+                stats,
+                SYNC,
+                index,
+                ts,
+                flags=PTP_FLAG_TWO_STEP,
+                log_message_interval=0x7F,
+            )
+        stats.finalize(2.0)
+        state = stats.sync[MASTER]
+        self.assertEqual(
+            [
+                error
+                for error in state.timing_errors
+                if error.kind == "sync_interval"
+            ],
+            [],
+        )
+        self.assertEqual(state.interval_by_port[1], 0.125)
+        self.assertEqual(state.interval_source_by_port[1], "config")
+
+    def test_no_auto_interval_uses_configured_value(self):
+        stats = PtpStats(sync_interval=0.125, auto_interval=False)
+        for index, ts in enumerate((1.0, 1.25)):
+            self._add(
+                stats,
+                SYNC,
+                index,
+                ts,
+                flags=PTP_FLAG_TWO_STEP,
+                log_message_interval=-2,
+            )
+        stats.finalize(2.0)
+        errors = [
+            error
+            for error in stats.sync[MASTER].timing_errors
+            if error.kind == "sync_interval"
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].expected, 0.125)
+
+    def test_interval_change_transition_is_not_flagged(self):
+        stats = PtpStats()
+        entries = (
+            (0, 1.0, -3),
+            (1, 1.125, -3),
+            (2, 1.375, -2),  # interval change from 125 ms to 250 ms
+            (3, 1.625, -2),
+        )
+        for sequence, ts, log_interval in entries:
+            self._add(
+                stats,
+                SYNC,
+                sequence,
+                ts,
+                flags=PTP_FLAG_TWO_STEP,
+                log_message_interval=log_interval,
+            )
+        stats.finalize(2.0)
+        self.assertEqual(
+            [
+                error
+                for error in stats.sync[MASTER].timing_errors
+                if error.kind == "sync_interval"
+            ],
+            [],
+        )
+
+    def test_responder_timestamp_checks_use_requester_interval(self):
+        stats = PtpStats()
+        for index, ts in enumerate((1.0, 1.5)):
+            self._add(
+                stats,
+                PDELAY_REQ,
+                index,
+                ts,
+                log_message_interval=-1,  # 500 ms
+            )
+            self._add(
+                stats,
+                PDELAY_RESP,
+                index,
+                ts + 0.001,
+                clock=OTHER,
+                port_number=2,
+                flags=PTP_FLAG_TWO_STEP,
+                requesting_clock_identity=MASTER,
+                requesting_port_number=1,
+                origin_timestamp_ns=5_000_000_000 + index * 500_000_000,
+            )
+            self._add(
+                stats,
+                PDELAY_RESP_FOLLOW_UP,
+                index,
+                ts + 0.002,
+                clock=OTHER,
+                port_number=2,
+                requesting_clock_identity=MASTER,
+                requesting_port_number=1,
+                origin_timestamp_ns=(
+                    5_000_000_200 + index * 500_000_000
+                ),
+            )
+        stats.finalize(3.0)
+
+        timestamps = next(iter(stats.pdelay_analyzer.timestamps.values()))
+        self.assertEqual(timestamps.errors, [])
+        self.assertEqual(timestamps.request_receipt_checks, 1)
+        self.assertEqual(timestamps.interval_by_port[2], 0.5)

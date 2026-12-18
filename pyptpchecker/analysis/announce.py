@@ -13,6 +13,7 @@ from ..model import (
     TimingError,
     format_clock_identity,
 )
+from .common import resolve_interval
 
 
 @dataclass
@@ -22,6 +23,9 @@ class AnnounceState:
     last_sequence: Optional[int] = None
     last_timestamp: Optional[float] = None
     interval_checks: int = 0
+    expected_interval: Optional[float] = None
+    interval_source: str = "config"
+    interval_log: Optional[int] = None
     last_gm_identity: Optional[bytes] = None
     last_steps_removed: Optional[int] = None
     last_time_source: Optional[int] = None
@@ -119,7 +123,14 @@ class AnnounceAnalyzer:
                 )
                 state.last_time_source = message.announce_time_source
 
-        expected = self._expected_interval(message.log_message_interval)
+        expected, source = resolve_interval(
+            message.log_message_interval,
+            1.0,
+            self.config.auto_interval,
+        )
+        state.expected_interval = expected
+        state.interval_source = source
+        state.interval_log = message.log_message_interval
         if state.last_timestamp is not None:
             state.interval_checks += 1
             actual = timestamp - state.last_timestamp
@@ -139,13 +150,6 @@ class AnnounceAnalyzer:
                     )
                 )
         state.last_timestamp = timestamp
-
-    def _expected_interval(self, log_message_interval: int) -> float:
-        # logMessageInterval is log2(seconds) for PTP; clamp to sane range.
-        if -6 <= log_message_interval <= 6:
-            return float(2 ** log_message_interval)
-        # fallback common announce interval
-        return 1.0
 
     def finalize(self, now: float) -> None:
         return

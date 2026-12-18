@@ -15,7 +15,7 @@ from ..model import (
     SequenceError,
     TimingError,
 )
-from .common import timestamp_delta_ns
+from .common import resolve_interval, timestamp_delta_ns
 
 
 @dataclass
@@ -63,6 +63,19 @@ class SyncState:
     pending_by_port: Dict[int, List[PendingSync]] = field(default_factory=dict)
     timing_errors: List[TimingError] = field(default_factory=list)
     interval_checks: int = 0
+    # Detected nominal intervals per port (seconds, source, log value).
+    interval_by_port: Dict[int, float] = field(default_factory=dict)
+    interval_source_by_port: Dict[int, str] = field(default_factory=dict)
+    interval_log_by_port: Dict[int, Optional[int]] = field(default_factory=dict)
+    last_expected_by_port: Dict[int, float] = field(default_factory=dict)
+    origin_interval_by_port: Dict[int, float] = field(default_factory=dict)
+    origin_interval_source_by_port: Dict[int, str] = field(default_factory=dict)
+    origin_interval_log_by_port: Dict[int, Optional[int]] = field(
+        default_factory=dict
+    )
+    origin_last_expected_by_port: Dict[int, float] = field(
+        default_factory=dict
+    )
     two_step_syncs: int = 0
     two_step_followups: int = 0
     origin_interval_checks: int = 0
@@ -133,18 +146,33 @@ class SyncAnalyzer:
                         )
                     )
 
-            if previous_timestamp is not None:
+            expected_interval, source = resolve_interval(
+                message.log_message_interval,
+                self.config.sync_interval,
+                self.config.auto_interval,
+            )
+            port = message.port_number
+            state.interval_by_port[port] = expected_interval
+            state.interval_source_by_port[port] = source
+            state.interval_log_by_port[port] = message.log_message_interval
+            previous_expected = state.last_expected_by_port.get(port)
+            state.last_expected_by_port[port] = expected_interval
+
+            if (
+                previous_timestamp is not None
+                and previous_expected == expected_interval
+            ):
                 state.interval_checks += 1
                 actual = timestamp - previous_timestamp
-                lower = self.config.sync_interval * (1.0 - self.config.tolerance)
-                upper = self.config.sync_interval * (1.0 + self.config.tolerance)
+                lower = expected_interval * (1.0 - self.config.tolerance)
+                upper = expected_interval * (1.0 + self.config.tolerance)
                 if actual < lower or actual > upper:
                     state.timing_errors.append(
                         TimingError(
                             kind="sync_interval",
                             message_type=message_type,
                             timestamp=timestamp,
-                            expected=self.config.sync_interval,
+                            expected=expected_interval,
                             actual=actual,
                             tolerance=self.config.tolerance,
                             source_clock_identity=message.clock_identity,
@@ -344,9 +372,26 @@ class SyncAnalyzer:
         if origin_ns is None:
             return
         port_number = message.port_number
+        expected, source = resolve_interval(
+            message.log_message_interval,
+            self.config.sync_interval,
+            self.config.auto_interval,
+        )
+        state.origin_interval_by_port[port_number] = expected
+        state.origin_interval_source_by_port[port_number] = source
+        state.origin_interval_log_by_port[port_number] = (
+            message.log_message_interval
+        )
+        previous_expected = state.origin_last_expected_by_port.get(
+            port_number
+        )
+        state.origin_last_expected_by_port[port_number] = expected
+
         previous = state.last_follow_up_origin_by_port.get(port_number)
         state.last_follow_up_origin_by_port[port_number] = origin_ns
         if previous is None:
+            return
+        if previous_expected is not None and previous_expected != expected:
             return
         state.origin_interval_checks += 1
         delta_ns = timestamp_delta_ns(origin_ns, previous)
@@ -357,7 +402,7 @@ class SyncAnalyzer:
                     kind="sync_follow_up_origin_negative",
                     message_type=FOLLOW_UP,
                     timestamp=timestamp,
-                    expected=self.config.sync_interval,
+                    expected=expected,
                     actual=delta_ns / 1_000_000_000.0,
                     tolerance=self.config.tolerance,
                     sequence_id=message.sequence_id,
@@ -367,15 +412,15 @@ class SyncAnalyzer:
             )
             return
         actual = delta_ns / 1_000_000_000.0
-        lower = self.config.sync_interval * (1.0 - self.config.tolerance)
-        upper = self.config.sync_interval * (1.0 + self.config.tolerance)
+        lower = expected * (1.0 - self.config.tolerance)
+        upper = expected * (1.0 + self.config.tolerance)
         if actual < lower or actual > upper:
             state.timing_errors.append(
                 TimingError(
                     kind="sync_follow_up_origin",
                     message_type=FOLLOW_UP,
                     timestamp=timestamp,
-                    expected=self.config.sync_interval,
+                    expected=expected,
                     actual=actual,
                     tolerance=self.config.tolerance,
                     sequence_id=message.sequence_id,

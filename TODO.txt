@@ -6,8 +6,8 @@ Scope and profiles
   enforce profile-specific expectations (for example majorSdoId 1 for
   802.1AS).
 - Add Signaling message checks (interval TLVs) and optional BMCA/Announce
-  quality-field validation; Announce interval and field stability are already
-  checked.
+  quality-field validation; Announce and Sync/Pdelay intervals are already
+  derived from logMessageInterval, but Signaling TLVs are not parsed.
 - Support PTP over UDP/IPv4/IPv6 as a separate parser/profile (currently out
   of scope: layer-2 EtherType 0x88F7 only).
 

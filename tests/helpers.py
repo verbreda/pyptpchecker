@@ -50,6 +50,7 @@ def ptp_payload(
     requesting_clock_identity: Optional[bytes] = None,
     requesting_port_number: int = 1,
     origin_timestamp_ns: Optional[int] = None,
+    log_message_interval: Optional[int] = None,
 ) -> bytes:
     """Build a PTP header plus a body."""
 
@@ -69,7 +70,11 @@ def ptp_payload(
     header[28:30] = port_number.to_bytes(2, "big")
     header[30:32] = sequence_id.to_bytes(2, "big")
     header[32] = 0
-    header[33] = 0xFD  # logMessageInterval = -3
+    if log_message_interval is None:
+        # Sync/Follow_Up advertise the 125 ms default; Pdelay/Announce/etc.
+        # use a 1 s nominal interval.
+        log_message_interval = -3 if message_type in (0, 8) else 0
+    header[33] = log_message_interval & 0xFF
 
     body = bytearray(body_length)
     if origin_timestamp_ns is not None and body_length >= 10:

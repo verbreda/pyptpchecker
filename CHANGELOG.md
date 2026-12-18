@@ -46,6 +46,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Nominal Sync/Pdelay/Announce intervals are auto-detected from the
+  `logMessageInterval` field (`2^logMessageInterval`) instead of assuming the
+  hard-coded defaults. The detected interval and its source are reported in
+  the table, results checklist, diagnostics and JSON (`interval_targets`);
+  `--sync-interval`/`--pdelay-interval` are now fallbacks for unusable fields
+  such as `0x7F`, and `--no-auto-interval` forces the configured values.
 - The one-line capture summary is replaced by the results checklist by default;
   use `--no-results` (or `--quiet`) for the old summary behaviour.
 - Announce `messageLength < 64` is now reported by the central message

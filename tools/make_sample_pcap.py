@@ -53,7 +53,7 @@ def ptp_payload(
     requesting_clock_id: Optional[bytes] = None,
     requesting_port: int = 1,
     origin_timestamp_ns: Optional[int] = None,
-    log_message_interval: int = 0xFD,
+    log_message_interval: Optional[int] = None,
 ) -> bytes:
     body_length = BODY_LENGTHS.get(message_type, 0)
     message_length = 34 + body_length
@@ -68,6 +68,8 @@ def ptp_payload(
     header[30:32] = sequence_id.to_bytes(2, "big")
     # Signed 8-bit logMessageInterval. Sync/Follow_Up use -3 (125 ms);
     # Announce is generated with 0 (1 s).
+    if log_message_interval is None:
+        log_message_interval = -3 if message_type in (0, 8) else 0
     header[33] = log_message_interval & 0xFF
 
     body = bytearray(body_length)
@@ -146,7 +148,7 @@ def build_sample() -> List[Tuple[int, bytes]]:
         requesting_clock_id: Optional[bytes] = None,
         requesting_port: int = 1,
         origin_timestamp_ns: Optional[int] = None,
-        log_message_interval: int = 0xFD,
+        log_message_interval: Optional[int] = None,
     ) -> None:
         frames.append(
             (

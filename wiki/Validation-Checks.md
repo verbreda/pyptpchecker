@@ -27,13 +27,16 @@ filter with `--domain`.
 
 - Sync `sequenceId` increments by 1 (mod 65536).
 - Follow_Up matches the outstanding Sync's clock identity, port and sequence.
-- Sync interval is approximately `--sync-interval` (default 125 ms) within
-  `--tolerance`.
+- Sync interval is approximately the interval advertised by
+  `logMessageInterval` (`2^logMessageInterval` seconds), within `--tolerance`.
+  If the field is unusable (e.g. `0x7F`), `--sync-interval` (default 125 ms)
+  is used instead.
 - Two-step Sync (flag set) requires a Follow_Up from the same clock/port and
   sequence within `--follow-up-timeout` (default 10 ms).
 - One-step Sync must not have a Follow_Up.
 - `preciseOriginTimestamp` in successive Follow_Ups advances by roughly the
-  Sync interval, accounting for one 48-bit timestamp wrap.
+  Sync interval detected from `logMessageInterval`, accounting for one 48-bit
+  timestamp wrap.
 - A Follow_Up whose timestamp moves backwards (not a legitimate wrap) is
   reported as `sync_follow_up_origin_negative`.
 
@@ -46,7 +49,8 @@ filter with `--domain`.
   responses from another clock/port are reported as a peer mismatch.
 - A follow-up must come from the same clock/port as its response.
 - A follow-up for a one-step Pdelay_Resp is reported as unexpected.
-- Pdelay_Req interval is approximately `--pdelay-interval` (default 1 s).
+- Pdelay_Req interval is approximately its `logMessageInterval`; unusable
+  values fall back to `--pdelay-interval` (default 1 s).
 - Two-step Pdelay_Resp requires its follow-up within the follow-up timeout.
 - `requestReceiptTimestamp` and `responseOriginTimestamp` advance by roughly
   one Pdelay interval per exchange; backwards movement is reported

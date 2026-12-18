@@ -188,6 +188,7 @@ class PtpStats:
         follow_up_timeout: float = FOLLOW_UP_TIMEOUT,
         tolerance: float = INTERVAL_TOLERANCE,
         correction_limit_ns: float = 1_000_000_000.0,
+        auto_interval: bool = True,
         config: Optional[AnalysisConfig] = None,
         on_pdelay_measurement=None,
         on_sync_offset=None,
@@ -199,6 +200,7 @@ class PtpStats:
                 follow_up_timeout=float(follow_up_timeout),
                 tolerance=float(tolerance),
                 correction_limit_ns=float(correction_limit_ns),
+                auto_interval=bool(auto_interval),
                 domains=set(domains) if domains else None,
             )
         elif domains is not None:

@@ -79,8 +79,11 @@ Clock identity: 00:1b:21:ff:fe:dd:ee:ff
 - Strict IEEE 1588 messageLength enforcement per message type, `correctionField`
   sanity limits (`--max-correction`) and backwards-timestamp detection on top
   of 48-bit wrap handling.
-- Configurable Sync/Pdelay intervals, follow-up timeout and tolerance, plus a
-  `--strict` mode for CI/automation.
+- Interval checks auto-detect the nominal cadence from `logMessageInterval`
+  (Sync/Follow_Up, Pdelay_Req, Announce) and report the detected value and
+  source; `--sync-interval`/`--pdelay-interval` are fallbacks and
+  `--no-auto-interval` forces them. Follow-up timeout and tolerance are also
+  configurable, with `--strict` for CI/automation.
 - Installs a PTP-only BPF kernel filter for live capture so unrelated
   traffic is discarded early.
 
@@ -350,21 +353,29 @@ transmission cadence:
 - If the two-step flag is set in a `Pdelay_Resp`, a
   `Pdelay_Resp_Follow_Up` from the same clock identity and port with the same
   sequence number must be transmitted within the follow-up timeout.
-- `Sync` messages from a port are expected approximately every
-  **0.125 s** (configurable).
-- `Pdelay_Req` messages from a port are expected approximately
-  every **1.000 s** (configurable).
+- `Sync` messages from a port are expected approximately every interval
+  advertised by their `logMessageInterval` (fallback `--sync-interval`,
+  default 0.125 s).
+- `Pdelay_Req` messages from a port are expected approximately every interval
+  advertised by their `logMessageInterval` (fallback `--pdelay-interval`,
+  default 1.0 s).
 - For each clock identity and port, the `preciseOriginTimestamp` field in
-  subsequent Sync `Follow_Up` messages must increase by approximately
-  **0.125 s**.  (In Sync Follow_Ups this field is `preciseOriginTimestamp`;
+  subsequent Sync `Follow_Up` messages must increase by the Sync interval.  (In Sync Follow_Ups this field is `preciseOriginTimestamp`;
   the Pdelay equivalent is `responseOriginTimestamp`.)
 - For each clock identity and port, the `requestReceiptTimestamp` field in
-  subsequent `Pdelay_Resp` messages must increase by approximately
-  **1.000 s**.
+  subsequent `Pdelay_Resp` messages must increase by the Pdelay interval.
 - For each clock identity and port, the `responseOriginTimestamp` field in
-  subsequent `Pdelay_Resp_Follow_Up` messages must increase by
-  approximately **1.000 s**.  (This is the field referred to as
-  `requestOriginTimestamp` in some descriptions.)
+  subsequent `Pdelay_Resp_Follow_Up` messages must increase by the Pdelay
+  interval.  (This is the field referred to as `requestOriginTimestamp` in
+  some descriptions.)
+
+Nominal intervals are **auto-detected from `logMessageInterval`** on the
+messages themselves (`2^logMessageInterval` seconds): Sync for the Sync and
+Follow_Up origin checks, Pdelay_Req for the Pdelay checks, and Announce for
+Announce. A field such as `0x7F` (127, used by 1588 profiles/unicast to mean
+"not used") or an out-of-range value falls back to `--sync-interval` /
+`--pdelay-interval`; the fallback source is reported too. Use
+`--no-auto-interval` to force the configured values everywhere.
 
 The interval checks and timestamp progression checks use a tolerance of
 **±25%** by default (configurable with `--tolerance`).  Intervals outside the
@@ -376,11 +387,11 @@ leaves it unverified.
 Example timing output:
 
 ```
-  Sync timing: OK (19 intervals at ~0.125 s, 20 two-step Sync, 20 Follow_Up)
-  Sync Follow_Up time: OK (19 intervals at ~0.125 s)
-  Pdelay timing: OK (2 intervals at ~1.000 s, 3 two-step Pdelay_Resp, 3 Follow_Up)
-  Pdelay_Resp requestReceipt: OK (2 intervals at ~1.000 s)
-  Pdelay_Resp_Follow_Up responseOrigin: OK (2 intervals at ~1.000 s)
+  Sync timing: OK (19 intervals at ~0.125 s (logMessageInterval -3), 20 two-step Sync, 20 Follow_Up)
+  Sync Follow_Up time: OK (19 intervals at ~0.125 s (logMessageInterval -3))
+  Pdelay timing: OK (2 intervals at ~1 s (logMessageInterval 0), 3 two-step Pdelay_Resp, 3 Follow_Up)
+  Pdelay_Resp requestReceipt: OK (2 intervals at ~1 s (logMessageInterval 0))
+  Pdelay_Resp_Follow_Up responseOrigin: OK (2 intervals at ~1 s (logMessageInterval 0))
 ```
 
 or, on failure:
@@ -398,9 +409,13 @@ or, on failure:
 
 These results are also available in JSON as `sync_timing`,
 `sync_follow_up_time`, `pdelay_timing`, `pdelay_request_receipt_time` and
-`pdelay_response_origin_time` at both the capture and clock level.
+`pdelay_response_origin_time` at both the capture and clock level. Each block
+contains `interval_targets` entries (`port`, `seconds`, `source`,
+`log_message_interval`) showing the detected nominal interval and whether it
+came from `logMessageInterval` or the configured fallback; `interval_target`
+remains the configured fallback for compatibility.
 
-The nominal intervals, follow-up timeout and tolerance can be overridden with
+The fallback intervals, follow-up timeout and tolerance can be overridden with
 `--sync-interval`, `--pdelay-interval`, `--follow-up-timeout` and
 `--tolerance`.
 
@@ -604,18 +619,18 @@ Header fields
 
 Sync / Follow_Up
   PASS  sequence                   20 Sync, 20 Follow_Up
-  PASS  interval                   19 intervals at ~0.125 s
+  PASS  interval                   19 intervals at ~0.125 s (logMessageInterval -3)
   PASS  two-step Follow_Up         20 two-step Sync, 20 Follow_Up
-  PASS  Follow_Up origin interval  19 intervals at ~0.125 s
+  PASS  Follow_Up origin interval  19 intervals at ~0.125 s (logMessageInterval -3)
   PASS  protocol                   no protocol violations
   PASS  flag/timestamp             one/two-step flags and origin timestamps consistent
 
 Peer delay
   PASS  sequence                   6 requests, 6 responses, 6 follow-ups
-  PASS  interval                   4 intervals at ~1.000 s
+  PASS  interval                   4 intervals at ~1 s (logMessageInterval 0)
   PASS  two-step Follow_Up         6 two-step responses, 6 follow-ups
-  PASS  requestReceipt interval    4 intervals at ~1.000 s
-  PASS  responseOrigin interval    4 intervals at ~1.000 s
+  PASS  requestReceipt interval    4 intervals at ~1 s (logMessageInterval 0)
+  PASS  responseOrigin interval    4 intervals at ~1 s (logMessageInterval 0)
   PASS  protocol                   no protocol violations
 
 Announce
@@ -729,6 +744,9 @@ clock identity:
   "sync_sequence": {"syncs": 20, "follow_ups": 20, "errors": 0,
                     "unmatched_follow_ups": 0},
   "sync_timing": {"intervals": 19, "interval_target": 0.125,
+                  "interval_targets": [{"port": 1, "seconds": 0.125,
+                                        "source": "logMessageInterval",
+                                        "log_message_interval": -3}],
                   "two_step_syncs": 20, "two_step_follow_ups": 20,
                   "errors": 0},
   "sync_follow_up_time": {"intervals": 19, "interval_target": 0.125,

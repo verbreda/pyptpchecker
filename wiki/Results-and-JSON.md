@@ -72,9 +72,9 @@ Capture errors print a Python traceback in `--debug` mode.
 | `results` | verdict, passed/failed/skipped/warnings and a `checks` array (group, name, status, detail, errors) |
 | `message_sanity` | messages checked, length errors, correctionField errors |
 | `announce` | message/interval counts and error counts |
-| `pdelay_sequence`, `pdelay_timing`, `pdelay_protocol` | peer-delay checks |
+| `pdelay_sequence`, `pdelay_timing`, `pdelay_protocol` | peer-delay checks; `interval_targets` as above |
 | `pdelay_measurements` | count, mean/last path delay, mean/last rate ratio |
-| `sync_sequence`, `sync_timing`, `sync_protocol`, `sync_follow_up_time` | Sync checks |
+| `sync_sequence`, `sync_timing`, `sync_protocol`, `sync_follow_up_time` | Sync checks; `interval_targets` shows the detected interval, source and `log_message_interval` |
 | `sync_offset` | count, mean/last slave-master offset, path-delay corrected count |
 | `header_fields` | inconsistent clocks and mismatch count |
 | `clocks[]` | per clock identity: domains, ports, TX/RX, last sequence, per-check details |
