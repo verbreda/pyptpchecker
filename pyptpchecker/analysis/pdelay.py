@@ -50,6 +50,8 @@ class PdelayMeasurement:
     responder_port_number: int
     sequence_id: int
     propagation_delay_ns: Optional[float] = None
+    # Original computed delay when suppressed as implausible.
+    suppressed_propagation_delay_ns: Optional[float] = None
     neighbor_rate_ratio: Optional[float] = None
     # Raw ratio before plausibility filtering (kept for diagnostics/warnings).
     rate_ratio_raw: Optional[float] = None
@@ -589,10 +591,39 @@ class PdelayAnalyzer:
         elif t2 is not None and not matched.response_two_step:
             # One-step: correctionField carries the responder turnaround time.
             one_step_turnaround_ns = matched.response_correction_ns
-            propagation_delay_ns = (
-                (t4_capture_ns - t1_capture_ns)
-                - one_step_turnaround_ns * ratio
-            ) / 2.0
+            if t4_capture_ns < t1_capture_ns:
+                propagation_delay_ns = None
+            else:
+                propagation_delay_ns = (
+                    (t4_capture_ns - t1_capture_ns)
+                    - one_step_turnaround_ns * ratio
+                ) / 2.0
+
+        # Suppress unrealistic/inflated estimates. They are usually caused by
+        # capture gaps, timestamp jumps, or mismatched capture clocks; reporting
+        # them as a numeric delay/offset input is more misleading than useful.
+        suppressed_delay = None
+        if propagation_delay_ns is not None:
+            implausible = (
+                propagation_delay_ns < 0
+                or propagation_delay_ns > self.config.max_path_delay_ns
+            )
+            if turnaround_ns is not None and round_trip_ns is not None:
+                # Responder turnaround cannot exceed observed round trip.
+                if turnaround_ns < 0 or turnaround_ns > round_trip_ns:
+                    implausible = True
+            if (
+                one_step_turnaround_ns is not None
+                and round_trip_ns is not None
+                and (
+                    one_step_turnaround_ns < 0
+                    or one_step_turnaround_ns > round_trip_ns
+                )
+            ):
+                implausible = True
+            if implausible:
+                suppressed_delay = propagation_delay_ns
+                propagation_delay_ns = None
 
         measurement = PdelayMeasurement(
             domain=domain,
@@ -602,6 +633,7 @@ class PdelayAnalyzer:
             responder_port_number=responder_port,
             sequence_id=matched.sequence,
             propagation_delay_ns=propagation_delay_ns,
+            suppressed_propagation_delay_ns=suppressed_delay,
             neighbor_rate_ratio=rate_ratio,
             rate_ratio_raw=rate_ratio_raw,
             t1_ns=t1_capture_ns,

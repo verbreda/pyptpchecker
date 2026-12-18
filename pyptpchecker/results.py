@@ -8,7 +8,7 @@ which criteria passed, which failed, and which were not exercised.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .model import (
     format_clock_identity,
@@ -131,6 +131,28 @@ def _describe(errors: List[object]) -> List[str]:
     return lines
 
 
+def _describe_errors(errors: List[Any]) -> List[str]:
+    """Describe error dicts/objects from clock report JSON payloads."""
+
+    lines: List[str] = []
+    for error in errors:
+        if isinstance(error, str):
+            lines.append(error)
+        elif isinstance(error, dict):
+            detail = error.get("detail")
+            if detail:
+                lines.append(str(detail))
+            else:
+                lines.append(str(error))
+        else:
+            describe = getattr(error, "describe", None)
+            if callable(describe):
+                lines.append(describe())
+            else:
+                lines.append(str(error))
+    return lines
+
+
 def _interval_text(
     targets: List[Tuple[float, str, Optional[int]]],
 ) -> str:
@@ -218,6 +240,7 @@ def _pdelay_warnings(stats) -> List[str]:
     ratio_max = stats.config.rate_ratio_max
     for m in stats.pdelay_measurements:
         delay = m.propagation_delay_ns
+        suppressed = getattr(m, "suppressed_propagation_delay_ns", None)
         if delay is not None:
             if delay < 0:
                 warnings.append(
@@ -230,6 +253,13 @@ def _pdelay_warnings(stats) -> List[str]:
                     f"path delay {delay:.1f} ns exceeds "
                     f"{max_delay / 1_000_000.0:g} ms"
                 )
+        elif suppressed is not None:
+            reason = "negative" if suppressed < 0 else "implausible"
+            warnings.append(
+                f"Pdelay seq {m.sequence_id} dom {m.domain}: "
+                f"{reason} path delay {suppressed:.1f} ns suppressed "
+                f"(not used for offset)"
+            )
         raw_ratio = getattr(m, "rate_ratio_raw", None)
         if raw_ratio is not None and not (
             ratio_min <= raw_ratio <= ratio_max
@@ -727,9 +757,7 @@ def build_clock_reports(stats) -> List[ClockReport]:
                     CheckResult(
                         name="sync protocol",
                         status=(
-                            FAIL
-                            if sync_state.protocol_errors
-                            else WARN
+                            FAIL if sync_state.protocol_errors else WARN
                         ),
                         detail=(
                             _plural(
@@ -759,9 +787,7 @@ def build_clock_reports(stats) -> List[ClockReport]:
                             ),
                         },
                         table_label="Sync protocol",
-                        table_visible=bool(
-                            sync_state.protocol_errors
-                        ),
+                        table_visible=bool(sync_state.protocol_errors),
                     )
                 )
 
@@ -1096,9 +1122,93 @@ def build_clock_reports(stats) -> List[ClockReport]:
     return reports
 
 
+def _clock_checks(clock_reports: List[ClockReport], json_key: str) -> List[CheckResult]:
+    return [
+        check
+        for report in clock_reports
+        for check in report.checks
+        if check.json_key == json_key
+    ]
+
+
+def _clock_checks_named(
+    clock_reports: List[ClockReport], name: str
+) -> List[CheckResult]:
+    return [
+        check
+        for report in clock_reports
+        for check in report.checks
+        if check.name == name
+    ]
+
+
+def _json_sum(checks: List[CheckResult], key: str) -> int:
+    total = 0
+    for check in checks:
+        value = (check.json_data or {}).get(key, 0)
+        if isinstance(value, (int, float)):
+            total += int(value)
+    return total
+
+
+def _json_float_values(checks: List[CheckResult], key: str) -> List[float]:
+    values: List[float] = []
+    for check in checks:
+        value = (check.json_data or {}).get(key)
+        if isinstance(value, (int, float)):
+            values.append(float(value))
+    return values
+
+
+def _json_errors(checks: List[CheckResult], key: str = "errors") -> List[object]:
+    errors: List[object] = []
+    for check in checks:
+        value = (check.json_data or {}).get(key, [])
+        if isinstance(value, list):
+            errors.extend(value)
+    return errors
+
+
+def _json_targets(
+    checks: List[CheckResult], key: str = "interval_targets"
+) -> List[Dict[str, Any]]:
+    targets: List[Dict[str, Any]] = []
+    for check in checks:
+        value = (check.json_data or {}).get(key, [])
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    targets.append(item)
+    return _dedupe_targets(targets)
+
+
+def _dedupe_targets(targets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    seen: set = set()
+    deduped: List[Dict[str, Any]] = []
+    for target in targets:
+        key = (
+            target.get("port"),
+            target.get("seconds"),
+            target.get("source"),
+            target.get("log_message_interval"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(target)
+    return deduped
+
+
+def _interval_detail_from_targets(count: int, targets: List[Dict[str, Any]]) -> str:
+    if not count:
+        return "no intervals checked"
+    return f"{_plural(count, 'interval')} at {_interval_text_from_targets(targets)}"
+
+
 def build_report(stats) -> ResultReport:
     """Build the pass/fail report from a finalised :class:`PtpStats`."""
 
+    clock_reports = build_clock_reports(stats)
     groups: List[ResultGroup] = []
 
     # ---- capture --------------------------------------------------------
@@ -1129,11 +1239,9 @@ def build_report(stats) -> ResultReport:
 
     # ---- message structure ---------------------------------------------
     sanity_group = ResultGroup("Message structure")
-    sanity_states = list(stats.message_sanity.values())
-    sanity_messages = sum(state.messages for state in sanity_states)
-    length_errors = [
-        error for state in sanity_states for error in state.length_errors
-    ]
+    sanity_checks = _clock_checks(clock_reports, "message_sanity")
+    sanity_messages = _json_sum(sanity_checks, "messages")
+    length_errors = _json_errors(sanity_checks, "length_errors")
     sanity_group.checks.append(
         CheckResult(
             name="lengths",
@@ -1142,14 +1250,10 @@ def build_report(stats) -> ResultReport:
                 f"{_plural(sanity_messages, 'message')} checked "
                 f"against IEEE 1588 lengths"
             ),
-            errors=_describe(length_errors),
+            errors=_describe_errors(length_errors),
         )
     )
-    correction_errors = [
-        error
-        for state in sanity_states
-        for error in state.correction_errors
-    ]
+    correction_errors = _json_errors(sanity_checks, "correction_errors")
     limit_seconds = stats.config.correction_limit_ns / 1_000_000_000.0
     sanity_group.checks.append(
         CheckResult(
@@ -1159,38 +1263,29 @@ def build_report(stats) -> ResultReport:
                 f"{_plural(sanity_messages, 'message')} within "
                 f"+/-{limit_seconds:g} s"
             ),
-            errors=_describe(correction_errors),
+            errors=_describe_errors(correction_errors),
         )
     )
-    identity_warnings = [
-        warning
-        for state in sanity_states
-        for warning in state.identity_warnings
-    ]
+    identity_warnings = _json_errors(sanity_checks, "identity_warnings")
     sanity_group.checks.append(
         CheckResult(
             name="source identity/types",
-            status=_warn_status(
-                sanity_messages, len(identity_warnings)
-            ),
+            status=_warn_status(sanity_messages, len(identity_warnings)),
             detail=(
                 "non-zero source identities, no reserved message types"
                 if not identity_warnings
                 else _plural(len(identity_warnings), "warning")
             ),
-            errors=_describe(identity_warnings),
+            errors=_describe_errors(identity_warnings),
         )
     )
     groups.append(sanity_group)
 
     # ---- header fields --------------------------------------------------
     header = ResultGroup("Header fields")
-    header_errors = [
-        mismatch
-        for state in stats.header.states.values()
-        for mismatch in state.mismatches
-    ]
-    header_clocks = len(stats.header.states)
+    header_checks = _clock_checks(clock_reports, "header_fields")
+    header_errors = _json_errors(header_checks, "mismatches")
+    header_clocks = len(header_checks)
     header.checks.append(
         CheckResult(
             name="consistency",
@@ -1200,56 +1295,54 @@ def build_report(stats) -> ResultReport:
                 len(header_errors),
                 stats.header_inconsistent_clock_count,
             ),
-            errors=_describe(header_errors),
+            errors=_describe_errors(header_errors),
         )
     )
     groups.append(header)
 
     # ---- sync -----------------------------------------------------------
-    sync_states = list(stats.sync_by_domain.values())
+    sync_sequence_checks = _clock_checks(clock_reports, "sync_sequence")
+    sync_timing_checks = _clock_checks(clock_reports, "sync_timing")
+    sync_origin_checks = _clock_checks(clock_reports, "sync_follow_up_time")
+    sync_protocol_checks = _clock_checks(clock_reports, "sync_protocol")
+    sync_flag_checks = _clock_checks_named(clock_reports, "sync flag/timestamp")
     sync_group = ResultGroup("Sync / Follow_Up")
 
-    syncs = sum(state.syncs for state in sync_states)
-    followups = sum(state.followups for state in sync_states)
-    sequence_errors = [
-        error for state in sync_states for error in state.errors
-    ]
+    syncs = _json_sum(sync_sequence_checks, "syncs")
+    followups = _json_sum(sync_sequence_checks, "follow_ups")
+    sequence_errors = _json_errors(sync_sequence_checks)
     sync_group.checks.append(
         CheckResult(
             name="sequence",
             status=_status(syncs + followups, len(sequence_errors)),
             detail=f"{syncs:,} Sync, {followups:,} Follow_Up",
-            errors=_describe(sequence_errors),
+            errors=_describe_errors(sequence_errors),
         )
     )
 
-    interval_checks = sum(state.interval_checks for state in sync_states)
+    interval_checks = _json_sum(sync_timing_checks, "intervals")
     interval_errors = [
         error
-        for state in sync_states
-        for error in state.timing_errors
-        if error.kind == "sync_interval"
+        for error in _json_errors(sync_timing_checks)
+        if isinstance(error, dict) and error.get("kind") == "sync_interval"
     ]
     sync_group.checks.append(
         CheckResult(
             name="interval",
             status=_status(interval_checks, len(interval_errors)),
-            detail=_interval_detail(
-                interval_checks, _sync_interval_targets(stats)
+            detail=_interval_detail_from_targets(
+                interval_checks, _json_targets(sync_timing_checks)
             ),
-            errors=_describe(interval_errors),
+            errors=_describe_errors(interval_errors),
         )
     )
 
-    two_step_syncs = sum(state.two_step_syncs for state in sync_states)
-    two_step_followups = sum(
-        state.two_step_followups for state in sync_states
-    )
+    two_step_syncs = _json_sum(sync_timing_checks, "two_step_syncs")
+    two_step_followups = _json_sum(sync_timing_checks, "two_step_follow_ups")
     follow_up_errors = [
         error
-        for state in sync_states
-        for error in state.timing_errors
-        if error.kind == "sync_follow_up"
+        for error in _json_errors(sync_timing_checks)
+        if isinstance(error, dict) and error.get("kind") == "sync_follow_up"
     ]
     sync_group.checks.append(
         CheckResult(
@@ -1259,270 +1352,261 @@ def build_report(stats) -> ResultReport:
                 f"{two_step_syncs:,} two-step Sync, "
                 f"{two_step_followups:,} Follow_Up"
             ),
-            errors=_describe(follow_up_errors),
+            errors=_describe_errors(follow_up_errors),
         )
     )
 
-    origin_checks = sum(
-        state.origin_interval_checks for state in sync_states
-    )
+    origin_checks = _json_sum(sync_origin_checks, "intervals")
     origin_errors = [
         error
-        for state in sync_states
-        for error in state.timing_errors
-        if error.kind == "sync_follow_up_origin"
+        for error in _json_errors(sync_origin_checks)
+        if isinstance(error, dict) and error.get("kind") == "sync_follow_up_origin"
     ]
     sync_group.checks.append(
         CheckResult(
             name="Follow_Up origin interval",
             status=_status(origin_checks, len(origin_errors)),
-            detail=_interval_detail(
-                origin_checks,
-                _sync_interval_targets(stats, origin=True),
+            detail=_interval_detail_from_targets(
+                origin_checks, _json_targets(sync_origin_checks)
             ),
-            errors=_describe(origin_errors),
+            errors=_describe_errors(origin_errors),
         )
     )
 
-    sync_protocol_errors = [
-        error for state in sync_states for error in state.protocol_errors
-    ]
+    sync_protocol_errors = _json_errors(sync_protocol_checks)
     sync_group.checks.append(
         CheckResult(
             name="protocol",
-            status=_status(
-                syncs + followups, len(sync_protocol_errors)
-            ),
+            status=_status(syncs + followups, len(sync_protocol_errors)),
             detail=(
                 "no protocol violations"
                 if not sync_protocol_errors
                 else _plural(len(sync_protocol_errors), "violation")
             ),
-            errors=_describe(sync_protocol_errors),
+            errors=_describe_errors(sync_protocol_errors),
         )
     )
-    sync_warnings = [
-        warning
-        for state in sync_states
-        for warning in state.protocol_warnings
-    ]
+    sync_warning_texts: List[str] = []
+    for check in sync_protocol_checks:
+        warnings = (check.json_data or {}).get("warnings", [])
+        if isinstance(warnings, list):
+            sync_warning_texts.extend(_describe_errors(warnings))
+    if not sync_warning_texts:
+        sync_warning_texts = [
+            error for check in sync_flag_checks for error in check.errors
+        ]
     sync_group.checks.append(
         CheckResult(
             name="flag/timestamp",
-            status=_warn_status(syncs + followups, len(sync_warnings)),
+            status=_warn_status(syncs + followups, len(sync_warning_texts)),
             detail=(
                 "one/two-step flags and origin timestamps consistent"
-                if not sync_warnings
-                else _plural(len(sync_warnings), "warning")
+                if not sync_warning_texts
+                else _plural(len(sync_warning_texts), "warning")
             ),
-            errors=_describe(sync_warnings),
+            errors=sync_warning_texts,
         )
     )
     groups.append(sync_group)
 
     # ---- pdelay ---------------------------------------------------------
-    pdelay_states = list(stats.pdelay_by_domain.values())
-    two_step_states = list(stats.pdelay_analyzer.two_step.values())
-    timestamp_states = list(stats.pdelay_analyzer.timestamps.values())
+    pdelay_sequence_checks = _clock_checks(clock_reports, "pdelay_sequence")
+    pdelay_timing_checks = _clock_checks(clock_reports, "pdelay_timing")
+    receipt_checks_list = _clock_checks(clock_reports, "pdelay_request_receipt_time")
+    response_checks_list = _clock_checks(
+        clock_reports, "pdelay_response_origin_time"
+    )
+    pdelay_protocol_checks = _clock_checks(clock_reports, "pdelay_protocol")
     pdelay_group = ResultGroup("Peer delay")
 
-    requests = sum(state.requests for state in pdelay_states)
-    responses = sum(state.responses for state in pdelay_states)
-    pdelay_followups = sum(state.followups for state in pdelay_states)
-    pdelay_sequence_errors = [
-        error for state in pdelay_states for error in state.errors
-    ]
+    requests = _json_sum(pdelay_sequence_checks, "requests")
+    responses = _json_sum(pdelay_sequence_checks, "responses")
+    pdelay_followups = _json_sum(pdelay_sequence_checks, "follow_ups")
+    pdelay_sequence_errors = _json_errors(pdelay_sequence_checks)
     pdelay_group.checks.append(
         CheckResult(
             name="sequence",
-            status=_status(
-                requests + responses, len(pdelay_sequence_errors)
-            ),
+            status=_status(requests + responses, len(pdelay_sequence_errors)),
             detail=(
                 f"{_plural(requests, 'request')}, "
                 f"{_plural(responses, 'response')}, "
                 f"{_plural(pdelay_followups, 'follow-up')}"
             ),
-            errors=_describe(pdelay_sequence_errors),
+            errors=_describe_errors(pdelay_sequence_errors),
         )
     )
 
-    pdelay_interval_checks = sum(
-        state.interval_checks for state in pdelay_states
-    )
+    pdelay_interval_checks = _json_sum(pdelay_timing_checks, "intervals")
     pdelay_interval_errors = [
-        error for state in pdelay_states for error in state.timing_errors
+        error
+        for error in _json_errors(pdelay_timing_checks)
+        if isinstance(error, dict) and error.get("kind") == "pdelay_interval"
     ]
     pdelay_group.checks.append(
         CheckResult(
             name="interval",
-            status=_status(
-                pdelay_interval_checks, len(pdelay_interval_errors)
+            status=_status(pdelay_interval_checks, len(pdelay_interval_errors)),
+            detail=_interval_detail_from_targets(
+                pdelay_interval_checks, _json_targets(pdelay_timing_checks)
             ),
-            detail=_interval_detail(
-                pdelay_interval_checks,
-                _pdelay_interval_targets(stats),
-            ),
-            errors=_describe(pdelay_interval_errors),
+            errors=_describe_errors(pdelay_interval_errors),
         )
     )
 
-    two_step_responses = sum(state.responses for state in two_step_states)
-    two_step_followups = sum(state.followups for state in two_step_states)
+    two_step_responses = _json_sum(pdelay_timing_checks, "two_step_responses")
+    two_step_followups = _json_sum(pdelay_timing_checks, "two_step_follow_ups")
     pdelay_follow_up_errors = [
-        error for state in two_step_states for error in state.errors
+        error
+        for error in _json_errors(pdelay_timing_checks)
+        if isinstance(error, dict) and error.get("kind") == "pdelay_follow_up"
     ]
     pdelay_group.checks.append(
         CheckResult(
             name="two-step Follow_Up",
-            status=_status(
-                two_step_responses, len(pdelay_follow_up_errors)
-            ),
+            status=_status(two_step_responses, len(pdelay_follow_up_errors)),
             detail=(
                 f"{two_step_responses:,} two-step responses, "
                 f"{two_step_followups:,} follow-ups"
             ),
-            errors=_describe(pdelay_follow_up_errors),
+            errors=_describe_errors(pdelay_follow_up_errors),
         )
     )
 
-    receipt_checks = sum(
-        state.request_receipt_checks for state in timestamp_states
-    )
-    receipt_errors = [
-        error
-        for state in timestamp_states
-        for error in state.errors
-        if error.kind == "pdelay_request_receipt"
-    ]
+    receipt_checks = _json_sum(receipt_checks_list, "intervals")
+    receipt_errors = _json_errors(receipt_checks_list)
     pdelay_group.checks.append(
         CheckResult(
             name="requestReceipt interval",
             status=_status(receipt_checks, len(receipt_errors)),
-            detail=_interval_detail(
-                receipt_checks, _pdelay_timestamp_targets(stats)
+            detail=_interval_detail_from_targets(
+                receipt_checks, _json_targets(receipt_checks_list)
             ),
-            errors=_describe(receipt_errors),
+            errors=_describe_errors(receipt_errors),
         )
     )
 
-    response_checks = sum(
-        state.response_origin_checks for state in timestamp_states
-    )
-    response_errors = [
-        error
-        for state in timestamp_states
-        for error in state.errors
-        if error.kind == "pdelay_response_origin"
-    ]
+    response_checks = _json_sum(response_checks_list, "intervals")
+    response_errors = _json_errors(response_checks_list)
     pdelay_group.checks.append(
         CheckResult(
             name="responseOrigin interval",
             status=_status(response_checks, len(response_errors)),
-            detail=_interval_detail(
-                response_checks, _pdelay_timestamp_targets(stats)
+            detail=_interval_detail_from_targets(
+                response_checks, _json_targets(response_checks_list)
             ),
-            errors=_describe(response_errors),
+            errors=_describe_errors(response_errors),
         )
     )
 
-    pdelay_protocol_errors = [
-        error for state in pdelay_states for error in state.protocol_errors
-    ]
+    pdelay_protocol_errors = _json_errors(pdelay_protocol_checks)
     pdelay_group.checks.append(
         CheckResult(
             name="protocol",
-            status=_status(
-                requests + responses, len(pdelay_protocol_errors)
-            ),
+            status=_status(requests + responses, len(pdelay_protocol_errors)),
             detail=(
                 "no protocol violations"
                 if not pdelay_protocol_errors
                 else _plural(len(pdelay_protocol_errors), "violation")
             ),
-            errors=_describe(pdelay_protocol_errors),
+            errors=_describe_errors(pdelay_protocol_errors),
         )
     )
     groups.append(pdelay_group)
 
     # ---- announce -------------------------------------------------------
-    announce_states = list(stats.announce.values())
+    announce_checks = _clock_checks(clock_reports, "announce")
     announce_group = ResultGroup("Announce")
-    announce_messages = sum(state.count for state in announce_states)
-    announce_intervals = sum(
-        state.interval_checks for state in announce_states
-    )
-    announce_interval_errors = [
-        error for state in announce_states for error in state.timing_errors
-    ]
+    announce_messages = _json_sum(announce_checks, "messages")
+    announce_intervals = _json_sum(announce_checks, "interval_checks")
+    announce_interval_errors = _json_errors(announce_checks, "timing_errors")
     announce_group.checks.append(
         CheckResult(
             name="interval",
-            status=_status(
-                announce_messages, len(announce_interval_errors)
-            ),
+            status=_status(announce_messages, len(announce_interval_errors)),
             detail=(
                 f"{_plural(announce_messages, 'message')}, "
                 f"{_plural(announce_intervals, 'interval check')}"
             ),
-            errors=_describe(announce_interval_errors),
+            errors=_describe_errors(announce_interval_errors),
         )
     )
-    announce_protocol_errors = [
-        error for state in announce_states for error in state.protocol_errors
-    ]
+    announce_protocol_errors = _json_errors(announce_checks, "protocol_errors")
     announce_group.checks.append(
         CheckResult(
             name="fields and version",
-            status=_status(
-                announce_messages, len(announce_protocol_errors)
-            ),
+            status=_status(announce_messages, len(announce_protocol_errors)),
             detail=(
                 "grandmaster/stepsRemoved/timeSource stable"
                 if not announce_protocol_errors
                 else _plural(len(announce_protocol_errors), "violation")
             ),
-            errors=_describe(announce_protocol_errors),
+            errors=_describe_errors(announce_protocol_errors),
         )
     )
-    announce_sequence_warnings = [
-        warning
-        for state in announce_states
-        for warning in state.sequence_warnings
-    ]
+    announce_sequence_warnings = _json_errors(
+        announce_checks, "sequence_warnings"
+    )
     announce_group.checks.append(
         CheckResult(
             name="sequence",
-            status=_warn_status(
-                announce_messages, len(announce_sequence_warnings)
-            ),
+            status=_warn_status(announce_messages, len(announce_sequence_warnings)),
             detail=(
                 "sequence increments by one per port"
                 if not announce_sequence_warnings
-                else _plural(
-                    len(announce_sequence_warnings), "warning"
-                )
+                else _plural(len(announce_sequence_warnings), "warning")
             ),
-            errors=_describe(announce_sequence_warnings),
+            errors=_describe_errors(announce_sequence_warnings),
         )
     )
 
-    sync_senders = [
-        (domain, clock)
-        for (domain, clock), state in stats.sync_by_domain.items()
-        if state.syncs
-    ]
-    announce_senders = {(key[0], key[1]) for key in stats.announce}
+    sync_sender_domains: Dict[bytes, set[int]] = {}
+    for report in clock_reports:
+        for check in report.checks:
+            if check.json_key == "sync_sequence":
+                data = check.json_data or {}
+                syncs_val = data.get("syncs", 0)
+                syncs = int(syncs_val) if isinstance(syncs_val, (int, float)) else 0
+                if syncs:
+                    domains = {
+                        domain
+                        for (domain, clock), state in stats.sync_by_domain.items()
+                        if clock == report.clock_identity and state.syncs
+                    }
+                    if domains:
+                        sync_sender_domains.setdefault(
+                            report.clock_identity, set()
+                        ).update(domains)
+    announce_sender_domains: set[tuple[int, bytes]] = set()
+    for report in clock_reports:
+        for check in report.checks:
+            if check.json_key != "announce":
+                continue
+            ports = (check.json_data or {}).get("ports")
+            if not isinstance(ports, list):
+                continue
+            for port in ports:
+                if not isinstance(port, dict):
+                    continue
+                domain = port.get("domain")
+                if isinstance(domain, (int, float)):
+                    announce_sender_domains.add(
+                        (int(domain), report.clock_identity)
+                    )
     missing_announce = [
-        f"no Announce from {format_clock_identity(clock)} "
-        f"(domain {domain})"
-        for domain, clock in sync_senders
-        if (domain, clock) not in announce_senders
+        f"no Announce from {format_clock_identity(clock)} (domain {domain})"
+        for clock, domains in sorted(
+            sync_sender_domains.items(), key=lambda item: item[0]
+        )
+        for domain in sorted(domains)
+        if (domain, clock) not in announce_sender_domains
     ]
     announce_group.checks.append(
         CheckResult(
             name="coverage",
-            status=_warn_status(len(sync_senders), len(missing_announce)),
+            status=_warn_status(
+                sum(len(domains) for domains in sync_sender_domains.values()),
+                len(missing_announce),
+            ),
             detail=(
                 "every Sync sender also sends Announce"
                 if not missing_announce
@@ -1531,6 +1615,83 @@ def build_report(stats) -> ResultReport:
             errors=missing_announce,
         )
     )
+    # ---- BMCA / master role (domain 0) --------------------------------
+    master_group = ResultGroup("BMCA / master role")
+    selected_master = stats.selected_master(0)
+    if selected_master is not None:
+        selected_name = format_clock_identity(selected_master)
+        # domain 0 sync senders
+        domain0_sync_senders = sorted(
+            clock
+            for (domain, clock), state in stats.sync_by_domain.items()
+            if domain == 0 and (state.syncs or state.followups)
+        )
+        unexpected = [
+            format_clock_identity(clock)
+            for clock in domain0_sync_senders
+            if clock != selected_master
+        ]
+        master_group.checks.append(
+            CheckResult(
+                name="selected domain 0 master",
+                status=INFO,
+                detail=(
+                    f"{selected_name} selected by BMCA from Announce messages"
+                ),
+            )
+        )
+        master_group.checks.append(
+            CheckResult(
+                name="domain 0 Sync sender",
+                status=FAIL if unexpected else (PASS if domain0_sync_senders else SKIP),
+                detail=(
+                    f"only {selected_name} transmits Sync/Follow_Up on domain 0"
+                    if not unexpected
+                    else (
+                        "unexpected Sync sender(s) on domain 0: "
+                        + ", ".join(unexpected)
+                    )
+                ),
+                errors=[
+                    "Sync/Follow_Up transmitted by non-master clock "
+                    f"{clock} on domain 0 (BMCA master: {selected_name})"
+                    for clock in unexpected
+                ],
+            )
+        )
+    else:
+        domain0_sync_senders = [
+            clock
+            for (domain, clock), state in stats.sync_by_domain.items()
+            if domain == 0 and (state.syncs or state.followups)
+        ]
+        master_group.checks.append(
+            CheckResult(
+                name="selected domain 0 master",
+                status=SKIP,
+                detail="no Announce BMCA dataset available on domain 0",
+            )
+        )
+        if domain0_sync_senders:
+            master_group.checks.append(
+                CheckResult(
+                    name="domain 0 Sync sender",
+                    status=WARN,
+                    detail=(
+                        "Sync/Follow_Up seen on domain 0 but no BMCA master "
+                        "could be selected"
+                    ),
+                    errors=[
+                        "Sync/Follow_Up transmitted by "
+                        f"{format_clock_identity(clock)} on domain 0 without "
+                        "BMCA selection"
+                        for clock in sorted(set(domain0_sync_senders))
+                    ],
+                )
+            )
+    if master_group.checks:
+        groups.append(master_group)
+
     groups.append(announce_group)
 
     # ---- message matching ----------------------------------------------
@@ -1575,15 +1736,17 @@ def build_report(stats) -> ResultReport:
 
     # ---- measurements ---------------------------------------------------
     measurements = ResultGroup("Measurements")
+    pdelay_measurement_checks = _clock_checks(
+        clock_reports, "pdelay_measurements"
+    )
+    sync_offset_checks = _clock_checks(clock_reports, "sync_offset")
     pdelay_measurements = stats.pdelay_measurements
     pdelay_warnings = _pdelay_warnings(stats)
     if pdelay_measurements:
         measurements.checks.append(
             CheckResult(
                 name="path delay sanity",
-                status=_warn_status(
-                    len(pdelay_measurements), len(pdelay_warnings)
-                ),
+                status=_warn_status(len(pdelay_measurements), len(pdelay_warnings)),
                 detail=(
                     "no negative or implausible path delays/rate ratios"
                     if not pdelay_warnings
@@ -1592,28 +1755,19 @@ def build_report(stats) -> ResultReport:
                 errors=pdelay_warnings,
             )
         )
-    if pdelay_measurements:
-        delays = [
-            m.propagation_delay_ns
-            for m in pdelay_measurements
-            if m.propagation_delay_ns is not None
-        ]
-        ratios = [
-            m.neighbor_rate_ratio
-            for m in pdelay_measurements
-            if m.neighbor_rate_ratio is not None
-        ]
-        detail = _plural(len(pdelay_measurements), "exchange")
+    if pdelay_measurement_checks:
+        delays = _json_float_values(
+            pdelay_measurement_checks, "mean_propagation_delay_ns"
+        )
+        ratios = _json_float_values(pdelay_measurement_checks, "last_rate_ratio")
+        count = _json_sum(pdelay_measurement_checks, "count")
+        detail = _plural(count, "exchange")
         if delays:
-            detail += (
-                f", mean path delay {sum(delays) / len(delays):.1f} ns"
-            )
+            detail += f", mean path delay {sum(delays) / len(delays):.1f} ns"
         if ratios:
             detail += f", last rate ratio {ratios[-1]:.9f}"
         measurements.checks.append(
-            CheckResult(
-                name="Pdelay path delay", status=INFO, detail=detail
-            )
+            CheckResult(name="Pdelay path delay", status=INFO, detail=detail)
         )
     sync_offsets = stats.sync_offsets
     offset_warnings = _offset_warnings(stats) if sync_offsets else []
@@ -1621,9 +1775,7 @@ def build_report(stats) -> ResultReport:
         measurements.checks.append(
             CheckResult(
                 name="offset stability",
-                status=_warn_status(
-                    len(sync_offsets), len(offset_warnings)
-                ),
+                status=_warn_status(len(sync_offsets), len(offset_warnings)),
                 detail=(
                     "consecutive offsets change smoothly"
                     if not offset_warnings
@@ -1632,21 +1784,17 @@ def build_report(stats) -> ResultReport:
                 errors=offset_warnings,
             )
         )
-    if sync_offsets:
-        values = [
-            m.offset_ns for m in sync_offsets if m.offset_ns is not None
-        ]
-        detail = _plural(len(sync_offsets), "Sync/Follow_Up pair")
+    if sync_offset_checks:
+        values = _json_float_values(sync_offset_checks, "last_offset_ns")
+        count = _json_sum(sync_offset_checks, "count")
+        detail = _plural(count, "Sync/Follow_Up pair")
         if values:
             detail += (
-                f", mean slave-master offset "
-                f"{sum(values) / len(values):.1f} ns, "
+                f", mean slave-master offset {sum(values) / len(values):.1f} ns, "
                 f"last {values[-1]:.1f} ns"
             )
         measurements.checks.append(
-            CheckResult(
-                name="Sync offset", status=INFO, detail=detail
-            )
+            CheckResult(name="Sync offset", status=INFO, detail=detail)
         )
     if measurements.checks:
         groups.append(measurements)

@@ -1164,6 +1164,70 @@ class SyncOffsetTests(unittest.TestCase):
         stats.finalize(11.0)
         self.assertEqual(stats.sync_offsets[0].offset_ns, 900.0)
 
+    def test_one_step_sync_offset_without_follow_up(self):
+        stats = PtpStats()
+        frame = ethernet_frame(
+            ptp_payload(
+                SYNC,
+                clock_identity=MASTER,
+                sequence_id=0,
+                origin_timestamp_ns=10_000_000_000,
+            )
+        )
+        stats.add_frame(frame, DLT_EN10MB, 10.000001)
+        stats.finalize(11.0)
+
+        offsets = stats.sync_offsets
+        self.assertEqual(len(offsets), 1)
+        self.assertEqual(offsets[0].raw_offset_ns, 1_000.0)
+        self.assertEqual(offsets[0].offset_ns, 1_000.0)
+        self.assertFalse(offsets[0].path_delay_used)
+        self.assertEqual(stats.sync[MASTER].two_step_syncs, 0)
+        self.assertEqual(stats.sync[MASTER].timing_errors, [])
+
+    def test_one_step_sync_offset_subtracts_path_delay_and_correction(self):
+        stats = PtpStats()
+        self._pdelay_exchange(stats, 1.0)
+        frame = ethernet_frame(
+            ptp_payload(
+                SYNC,
+                clock_identity=MASTER,
+                sequence_id=0,
+                correction_raw=100 * 65536,  # 100 ns
+                origin_timestamp_ns=10_000_000_000,
+            )
+        )
+        stats.add_frame(frame, DLT_EN10MB, 10.000001)
+        stats.finalize(11.0)
+
+        measurement = stats.sync_offsets[0]
+        self.assertEqual(measurement.raw_offset_ns, 900.0)
+        self.assertEqual(measurement.path_delay_ns, 400.0)
+        self.assertEqual(measurement.offset_ns, 500.0)
+        self.assertTrue(measurement.path_delay_used)
+
+    def test_one_step_sync_origin_interval_checked(self):
+        stats = PtpStats()
+        for seq, ts, origin in (
+            (0, 1.0, 1_000_000_000),
+            (1, 1.125, 1_125_000_000),
+        ):
+            frame = ethernet_frame(
+                ptp_payload(
+                    SYNC,
+                    clock_identity=MASTER,
+                    sequence_id=seq,
+                    origin_timestamp_ns=origin,
+                )
+            )
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(2.0)
+
+        state = stats.sync[MASTER]
+        self.assertEqual(state.origin_interval_checks, 1)
+        self.assertEqual(state.timing_errors, [])
+        self.assertEqual(len(stats.sync_offsets), 2)
+
     def test_offset_callback(self):
         seen = []
         stats = PtpStats(on_sync_offset=seen.append)

@@ -377,6 +377,9 @@ class PtpStats:
     def announce_protocol_error_count(self) -> int:
         return self.announce_analyzer.protocol_error_count
 
+    def selected_master(self, domain: int = 0) -> Optional[bytes]:
+        return self.announce_analyzer.selected_master(domain)
+
     def add_frame(
         self,
         frame: bytes,

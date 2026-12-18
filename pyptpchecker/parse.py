@@ -181,6 +181,11 @@ def parse_ptp_header(data: bytes, offset: int) -> Optional[PtpMessage]:
     announce_steps_removed = None
     announce_time_source = None
     announce_log_message_interval = None
+    announce_priority1 = None
+    announce_clock_class = None
+    announce_clock_accuracy = None
+    announce_offset_scaled_log_variance = None
+    announce_priority2 = None
     # Announce body: common header(34) + originTimestamp(10) + 20 bytes = 64.
     if (
         message_type == 11
@@ -192,6 +197,11 @@ def parse_ptp_header(data: bytes, offset: int) -> Optional[PtpMessage]:
         # originTimestamp(10), currentUtcOffset(2), reserved(1), gmPriority1(1),
         # gmClockQuality: clockClass(1), clockAccuracy(1), variance(2),
         # gmPriority2(1), gmIdentity(8), stepsRemoved(2), timeSource(1)
+        announce_priority1 = data[body + 13]
+        announce_clock_class = data[body + 14]
+        announce_clock_accuracy = data[body + 15]
+        announce_offset_scaled_log_variance = _be16(data, body + 16)
+        announce_priority2 = data[body + 18]
         announce_grandmaster_identity = bytes(data[body + 19 : body + 27])
         announce_steps_removed = _be16(data, body + 27)
         announce_time_source = data[body + 29]
@@ -219,6 +229,11 @@ def parse_ptp_header(data: bytes, offset: int) -> Optional[PtpMessage]:
         announce_steps_removed=announce_steps_removed,
         announce_time_source=announce_time_source,
         announce_log_message_interval=announce_log_message_interval,
+        announce_priority1=announce_priority1,
+        announce_clock_class=announce_clock_class,
+        announce_clock_accuracy=announce_clock_accuracy,
+        announce_offset_scaled_log_variance=announce_offset_scaled_log_variance,
+        announce_priority2=announce_priority2,
         correction_raw=correction,
     )
 

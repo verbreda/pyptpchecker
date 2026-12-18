@@ -128,6 +128,10 @@ class SyncAnalyzer:
             )
             if message.two_step:
                 state.two_step_syncs += 1
+            else:
+                self._measure_one_step_offset(
+                    message, timestamp, timestamp_ns, state
+                )
             if len(pending) > 32:
                 del pending[:-32]
 
@@ -318,7 +322,8 @@ class SyncAnalyzer:
                     sequence_id=message.sequence_id,
                     detail=(
                         f"one-step Sync seq {message.sequence_id} port "
-                        f"{message.port_number} has no originTimestamp"
+                        f"{message.port_number} has no originTimestamp; "
+                        "offset cannot be computed"
                     ),
                     source_clock_identity=message.clock_identity,
                     source_port_number=message.port_number,
@@ -339,8 +344,8 @@ class SyncAnalyzer:
             matched.timestamp * 1_000_000_000
         )
         correction_ns = message.correction_field_ns
-        raw_offset_ns = float(sync_timestamp_ns - origin_ns - correction_ns)
-        measurement = SyncOffsetMeasurement(
+        self._record_offset(
+            state=state,
             domain=message.domain,
             clock_identity=message.clock_identity,
             port_number=message.port_number,
@@ -348,14 +353,64 @@ class SyncAnalyzer:
             sync_timestamp_ns=sync_timestamp_ns,
             origin_timestamp_ns=origin_ns,
             correction_ns=correction_ns,
+        )
+
+    def _measure_one_step_offset(
+        self,
+        message: PtpMessage,
+        timestamp: float,
+        sync_timestamp_ns: int,
+        state: SyncState,
+    ) -> None:
+        origin_ns = message.origin_timestamp_ns
+        # A zero originTimestamp means the field was not populated.
+        if not origin_ns:
+            return
+        correction_ns = message.correction_field_ns
+        self._check_follow_up_origin(state, message, timestamp)
+        self._record_offset(
+            state=state,
+            domain=message.domain,
+            clock_identity=message.clock_identity,
+            port_number=message.port_number,
+            sequence_id=message.sequence_id,
+            sync_timestamp_ns=sync_timestamp_ns,
+            origin_timestamp_ns=origin_ns,
+            correction_ns=correction_ns,
+        )
+
+    def _record_offset(
+        self,
+        *,
+        state: SyncState,
+        domain: int,
+        clock_identity: bytes,
+        port_number: int,
+        sequence_id: int,
+        sync_timestamp_ns: int,
+        origin_timestamp_ns: int,
+        correction_ns: float,
+    ) -> None:
+        correction_ns_int = int(round(correction_ns))
+        raw_offset_ns = float(
+            sync_timestamp_ns - origin_timestamp_ns - correction_ns_int
+        )
+        measurement = SyncOffsetMeasurement(
+            domain=domain,
+            clock_identity=clock_identity,
+            port_number=port_number,
+            sequence_id=sequence_id,
+            sync_timestamp_ns=sync_timestamp_ns,
+            origin_timestamp_ns=origin_timestamp_ns,
+            correction_ns=correction_ns_int,
             raw_offset_ns=raw_offset_ns,
         )
         delay = None
         if self.path_delay_lookup is not None:
             delay = self.path_delay_lookup(
-                message.domain, message.clock_identity, sync_timestamp_ns
+                domain, clock_identity, sync_timestamp_ns
             )
-        if delay is not None:
+        if delay is not None and 0 <= delay <= self.config.max_path_delay_ns:
             measurement.path_delay_ns = delay
             measurement.path_delay_used = True
             measurement.offset_ns = raw_offset_ns - delay
@@ -400,7 +455,7 @@ class SyncAnalyzer:
             state.timing_errors.append(
                 TimingError(
                     kind="sync_follow_up_origin_negative",
-                    message_type=FOLLOW_UP,
+                    message_type=message.message_type,
                     timestamp=timestamp,
                     expected=expected,
                     actual=delta_ns / 1_000_000_000.0,
@@ -418,7 +473,7 @@ class SyncAnalyzer:
             state.timing_errors.append(
                 TimingError(
                     kind="sync_follow_up_origin",
-                    message_type=FOLLOW_UP,
+                    message_type=message.message_type,
                     timestamp=timestamp,
                     expected=expected,
                     actual=actual,

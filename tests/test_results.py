@@ -101,6 +101,94 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class BmcaMasterRoleTests(unittest.TestCase):
+    def _announce(self, stats, *, clock=MASTER, gm=MASTER, domain=0, seq=0, ts=1.0,
+                  priority1=128, clock_class=248, clock_accuracy=0x22,
+                  variance=0x4000, priority2=128, steps_removed=0):
+        p = bytearray(ptp_payload(11, clock_identity=clock, domain=domain,
+                                  sequence_id=seq))
+        p = bytearray(p.ljust(64, b"\x00"))
+        body = 34
+        p[body + 13] = priority1
+        p[body + 14] = clock_class
+        p[body + 15] = clock_accuracy
+        p[body + 16:body + 18] = variance.to_bytes(2, "big")
+        p[body + 18] = priority2
+        p[body + 19:body + 27] = gm
+        p[body + 27:body + 29] = steps_removed.to_bytes(2, "big")
+        stats.add_frame(ethernet_frame(bytes(p)), DLT_EN10MB, ts)
+
+    def test_selected_master_only_sync_sender_passes(self):
+        stats = PtpStats()
+        self._announce(stats, clock=MASTER, gm=MASTER, seq=0, ts=1.0, priority1=64)
+        self._announce(stats, clock=OTHER, gm=MASTER, seq=0, ts=1.0, priority1=128)
+        _add(stats, 0, 0, 1.0, flags=PTP_FLAG_TWO_STEP)
+        _add(stats, 8, 0, 1.001, origin_timestamp_ns=1_000_000_000)
+        stats.finalize(2.0)
+        report = build_report(stats)
+        checks = {(g.title, c.name): c for g in report.groups for c in g.checks}
+        self.assertEqual(
+            checks[("BMCA / master role", "selected domain 0 master")].status,
+            "INFO",
+        )
+        self.assertEqual(
+            checks[("BMCA / master role", "domain 0 Sync sender")].status,
+            PASS,
+        )
+
+    def test_non_master_sync_sender_fails(self):
+        stats = PtpStats()
+        self._announce(stats, clock=MASTER, gm=MASTER, seq=0, ts=1.0, priority1=64)
+        self._announce(stats, clock=OTHER, gm=MASTER, seq=0, ts=1.0, priority1=128)
+        # OTHER transmits Sync (unexpected)
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    0,
+                    clock_identity=OTHER,
+                    sequence_id=0,
+                    flags=PTP_FLAG_TWO_STEP,
+                )
+            ),
+            DLT_EN10MB,
+            1.0,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    8,
+                    clock_identity=OTHER,
+                    sequence_id=0,
+                    origin_timestamp_ns=1_000_000_000,
+                )
+            ),
+            DLT_EN10MB,
+            1.001,
+        )
+        stats.finalize(2.0)
+        report = build_report(stats)
+        checks = {(g.title, c.name): c for g in report.groups for c in g.checks}
+        check = checks[("BMCA / master role", "domain 0 Sync sender")]
+        self.assertEqual(check.status, FAIL)
+        self.assertTrue(
+            any(
+                "non-master" in e.lower() or "02:00:00" in e
+                for e in check.errors
+            )
+        )
+
+    def test_no_announce_skips_selection(self):
+        stats = PtpStats()
+        _add(stats, 0, 0, 1.0, flags=PTP_FLAG_TWO_STEP)
+        stats.finalize(2.0)
+        report = build_report(stats)
+        checks = {(g.title, c.name): c for g in report.groups for c in g.checks}
+        self.assertEqual(
+            checks[("BMCA / master role", "selected domain 0 master")].status,
+            SKIP,
+        )
+
+
 class WarningCheckTests(unittest.TestCase):
     def _add(self, stats, message_type, sequence, ts, **kwargs):
         stats.add_frame(

@@ -29,9 +29,36 @@ class AnnounceState:
     last_gm_identity: Optional[bytes] = None
     last_steps_removed: Optional[int] = None
     last_time_source: Optional[int] = None
+    last_priority1: Optional[int] = None
+    last_clock_class: Optional[int] = None
+    last_clock_accuracy: Optional[int] = None
+    last_offset_scaled_log_variance: Optional[int] = None
+    last_priority2: Optional[int] = None
     timing_errors: List[TimingError] = field(default_factory=list)
     protocol_errors: List[str] = field(default_factory=list)
     sequence_warnings: List[ProtocolError] = field(default_factory=list)
+
+    @property
+    def bmca_tuple(self):
+        # Lower is better for the BMCA dataset comparison fields.
+        if None in (
+            self.last_priority1,
+            self.last_clock_class,
+            self.last_clock_accuracy,
+            self.last_offset_scaled_log_variance,
+            self.last_priority2,
+            self.last_gm_identity,
+        ):
+            return None
+        return (
+            self.last_priority1,
+            self.last_clock_class,
+            self.last_clock_accuracy,
+            self.last_offset_scaled_log_variance,
+            self.last_priority2,
+            self.last_gm_identity,
+            self.last_steps_removed if self.last_steps_removed is not None else 0xFFFF,
+        )
 
 
 class AnnounceAnalyzer:
@@ -46,6 +73,27 @@ class AnnounceAnalyzer:
     def __init__(self, config: AnalysisConfig) -> None:
         self.config = config
         self.states: Dict[Tuple[int, bytes, int], AnnounceState] = {}
+
+    def selected_master(self, domain: int = 0) -> Optional[bytes]:
+        """Best BMCA candidate on a domain from observed Announces.
+
+        Uses Announce dataset fields (priority1, clockClass, clockAccuracy,
+        offsetScaledLogVariance, priority2, grandmasterIdentity, stepsRemoved).
+        Returns the selected source clock identity, or None when insufficient.
+        """
+
+        best_key = None
+        best_clock = None
+        for (d, clock_identity, _port), state in self.states.items():
+            if d != domain:
+                continue
+            bmca = state.bmca_tuple
+            if bmca is None:
+                continue
+            if best_key is None or bmca < best_key:
+                best_key = bmca
+                best_clock = clock_identity
+        return best_clock
 
     def observe(self, message: PtpMessage, timestamp: float) -> None:
         if message.message_type != ANNOUNCE:
@@ -122,6 +170,19 @@ class AnnounceAnalyzer:
                     f"on port {message.port_number}"
                 )
                 state.last_time_source = message.announce_time_source
+        for attr, msg_attr in (
+            ("last_priority1", "announce_priority1"),
+            ("last_clock_class", "announce_clock_class"),
+            ("last_clock_accuracy", "announce_clock_accuracy"),
+            (
+                "last_offset_scaled_log_variance",
+                "announce_offset_scaled_log_variance",
+            ),
+            ("last_priority2", "announce_priority2"),
+        ):
+            value = getattr(message, msg_attr)
+            if value is not None:
+                setattr(state, attr, value)
 
         expected, source = resolve_interval(
             message.log_message_interval,

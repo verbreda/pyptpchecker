@@ -156,6 +156,11 @@ class PtpMessage:
     announce_steps_removed: Optional[int] = None
     announce_time_source: Optional[int] = None
     announce_log_message_interval: Optional[int] = None
+    announce_priority1: Optional[int] = None
+    announce_clock_class: Optional[int] = None
+    announce_clock_accuracy: Optional[int] = None
+    announce_offset_scaled_log_variance: Optional[int] = None
+    announce_priority2: Optional[int] = None
     # Back-compat raw correctionField (scaled-by-2**16 integer).
     correction_raw: int = 0
 

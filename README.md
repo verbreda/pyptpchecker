@@ -300,10 +300,12 @@ or, when a check fails:
     Follow_Up: expected 12, got 11
 ```
 
-A one-step Sync with no Follow_Up is not considered an error.  A Follow_Up
-whose Sync was not seen in the capture is counted as an *unmatched*
-Follow_Up rather than a sequence error, since a partial capture cannot be
-checked.
+A one-step Sync with no Follow_Up is not considered an error.  If a one-step
+Sync carries a non-zero `originTimestamp`, pyptpchecker also computes a
+Sync offset measurement from the Sync itself (no Follow_Up required).  A
+Follow_Up whose Sync was not seen in the capture is counted as an
+*unmatched* Follow_Up rather than a sequence error, since a partial capture
+cannot be checked.
 
 ### Pdelay
 
