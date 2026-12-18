@@ -16,7 +16,9 @@ concurrency:
 jobs:
   tests:
     name: tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04+ no longer has prebuilt CPython 3.9; 22.04 carries the
+    # whole 3.9-3.13 matrix.
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:

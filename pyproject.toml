@@ -46,8 +46,8 @@ Repository = "https://github.com/verbreda/pyptpchecker"
 Issues = "https://github.com/verbreda/pyptpchecker/issues"
 Changelog = "https://github.com/verbreda/pyptpchecker/blob/main/CHANGELOG.md"
 
-[tool.setuptools]
-packages = ["pyptpchecker"]
+[tool.setuptools.packages.find]
+include = ["pyptpchecker*"]
 
 [tool.ruff]
 line-length = 88
