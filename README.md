@@ -70,6 +70,15 @@ Clock identity: 00:1b:21:ff:fe:dd:ee:ff
 - Announce RX/TX counts, interval checks (from `logMessageInterval`),
   message-length/version checks and stability of grandmaster identity,
   `stepsRemoved` and `timeSource` per `(domain, clockIdentity, port)`.
+- End-of-run results checklist by default (PASS/FAIL/SKIP per criterion, with a
+  verdict and failed-check summary), plus `--debug` diagnostics with raw
+  timestamps and per-scope counters.
+- Estimates of Pdelay propagation delay and neighbor rate ratio per exchange
+  (`--show-pdelay`) and slave-master offset per Sync/Follow_Up pair
+  (`--show-offset`), path-delay corrected when possible.
+- Strict IEEE 1588 messageLength enforcement per message type, `correctionField`
+  sanity limits (`--max-correction`) and backwards-timestamp detection on top
+  of 48-bit wrap handling.
 - Configurable Sync/Pdelay intervals, follow-up timeout and tolerance, plus a
   `--strict` mode for CI/automation.
 - Installs a PTP-only BPF kernel filter for live capture so unrelated
@@ -669,10 +678,21 @@ clock identity:
   "libpcap": "libpcap version ...",
   "result": "pass",
   "error_count": 0,
+  "results": {"verdict": "pass", "passed": 17, "failed": 0, "skipped": 0,
+              "checks": [{"group": "Capture", "name": "frame parsing",
+                          "status": "pass", "detail": "...", "errors": []}]},
   "source": {"kind": "file", "path": "capture.pcap", "linktype": 1,
              "datalink": "EN10MB", "filter": null},
   "capture": {"frames": 69, "ptp_messages": 68, "non_ptp_frames": 1,
               "malformed": 0, "clock_identities": 2, "...": "..."},
+  "message_sanity": {"messages": 68, "length_errors": 0,
+                     "correction_errors": 0},
+  "announce": {"messages": 4, "intervals": 3, "timing_errors": 0,
+               "protocol_errors": 0},
+  "pdelay_measurements": {"count": 6, "mean_propagation_delay_ns": 400.0,
+                          "last_rate_ratio": 1.0},
+  "sync_offset": {"count": 20, "mean_offset_ns": 500.0,
+                  "last_offset_ns": 500.0, "path_delay_used": 20},
   "pdelay_sequence": {"requests": 6, "responses": 6, "follow_ups": 6,
                       "errors": 0, "unmatched_responses": 0,
                       "unmatched_follow_ups": 0, "unparsed": 0},
@@ -765,6 +785,9 @@ The code is organised as:
 | `pyptpchecker/cli.py` | argument parsing, live/offline capture loops |
 | `tests/` | parser, pcap, filter, analyzer, CLI and JSON tests |
 | `wiki/` | source pages for the GitHub wiki (`tools/publish_wiki.sh`) |
+
+With `--debug`, the document also contains `"diagnostics"` (capture counters,
+per-scope state and every raw Pdelay exchange/Sync offset).
 
 ## CI and releases
 
