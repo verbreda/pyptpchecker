@@ -1,0 +1,43 @@
+TODO / future improvements
+==========================
+
+Scope and profiles
+- Add explicit --profile selection (802.1as-gptp, ieee1588-l2-pdelay, custom).
+- Optionally enforce/validate expected majorSdoId per profile (802.1AS uses 1).
+- Add optional checks for Announce/Signaling intervals and BMCA-relevant fields.
+- Support PTP over UDP/IPv4/IPv6 (separate parser/profile; currently out of scope).
+
+Analysis architecture
+- Finish separating parsing/analyzers/rendering with a common CheckResult/Finding model.
+- Make analyzers pluggable (register by profile/message type) so new checks are isolated.
+- Expose a stable library API: analyze_packets()/analyze_capture() returning a report object.
+- Unify table/JSON rendering from the same report/check-section structure.
+
+Validation / correctness
+- Derive nominal intervals from 802.1AS Signaling TLVs when present.
+- Add BMCA-state awareness (master/slave role changes) and multi-domain clock-port semantics.
+- Distinguish observed RX vs inferred RX; optionally support local observer port identity.
+- Add configurable peer-mismatch policy (warn vs fail) for redundant Pdelay paths.
+- Add checks for correctionField sanity and timestamp wrap/negative-delta edge cases.
+- Validate messageLength/body lengths per message type more strictly.
+- Handle pcapng interface/link-type metadata more fully for mixed-link captures.
+
+CLI / UX
+- Add --fail-on {any,protocol,sequence,timing,header} selection for CI.
+- Add machine-readable JSON schema version and stable field documentation.
+- Add CSV/NDJSON output modes for pipelines.
+- Add quiet/summary-only mode and per-clock/domain filters.
+
+Performance / quality
+- Stream large pcaps with lower memory overhead (bounded pending state is present; add metrics).
+- Add fuzz tests for malformed/truncated/VLAN/SLL packets.
+- Add benchmark captures and regression tests for multi-master/multi-domain setups.
+- Package release automation (CI, lint, type checks, wheels).
+
+Pdelay measurements
+- Calibrate t1/t4 using hardware/NIC timestamps where available instead of
+  capture timestamps, to remove capture latency from the delay estimate.
+- Report per-path history/percentiles (min/median/max) and asymmetry
+  estimates; expose a Prometheus/metrics mode.
+- Consider using Pdelay_Req originTimestamp when populated (802.1AS leaves it
+  zero) for rate-ratio estimation instead of capture timestamps.

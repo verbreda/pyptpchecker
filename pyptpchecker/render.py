@@ -6,15 +6,15 @@ import json
 from typing import Any, Dict, List, Optional
 
 from . import __version__
-from .ptp import (
+from .model import (
     ProtocolError,
-    PtpStats,
     SequenceError,
     TimingError,
     format_clock_identity,
     message_type_name,
     ordered_message_types,
 )
+from .ptp import PtpStats
 
 RESET = "\x1b[0m"
 
@@ -464,9 +464,130 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                 _protocol_error_lines(pdelay.protocol_errors, pal)
             )
 
+        measurements = stats.pdelay_measurements_for(clock.clock_identity)
+        if measurements:
+            summary = _pdelay_measurement_stats(measurements)
+            parts = [_counted(summary["count"], "exchange")]
+            if summary["last_propagation_delay_ns"] is not None:
+                parts.append(
+                    f"last delay {summary['last_propagation_delay_ns']:.1f} ns"
+                )
+            if summary["mean_propagation_delay_ns"] is not None:
+                parts.append(
+                    f"mean delay {summary['mean_propagation_delay_ns']:.1f} ns"
+                )
+            if summary["last_rate_ratio"] is not None:
+                parts.append(
+                    f"rate ratio {summary['last_rate_ratio']:.9f}"
+                )
+            lines.append(
+                pal.green(f"  Pdelay measurements: OK ({', '.join(parts)})")
+            )
+
+        # Announce checks (per domain+clock+port states for this clock).
+        announce_states = [
+            (key, state)
+            for key, state in stats.announce.items()
+            if key[1] == clock.clock_identity
+        ]
+        if announce_states:
+            announce_count = sum(s.count for _, s in announce_states)
+            interval_checks = sum(s.interval_checks for _, s in announce_states)
+            timing_errors = [e for _, s in announce_states for e in s.timing_errors]
+            proto_errors = [e for _, s in announce_states for e in s.protocol_errors]
+            detail = f"{_counted(announce_count, 'message')}"
+            if interval_checks:
+                detail += f", {_counted(interval_checks, 'interval check')}"
+            if proto_errors or timing_errors:
+                err_count = len(proto_errors) + len(timing_errors)
+                lines.append(
+                    pal.red(
+                        f"  Announce: FAILED "
+                        f"({_counted(err_count, 'error')}; {detail})"
+                    )
+                )
+                for err in proto_errors[:5]:
+                    lines.append(pal.dim("    " + err))
+                lines.extend(_timing_error_lines(timing_errors, pal))
+            else:
+                lines.append(pal.green(f"  Announce: OK ({detail})"))
+
         lines.append("")
 
     return "\n".join(line.rstrip() for line in lines).rstrip()
+
+
+def format_pdelay_measurement(
+    measurement, palette: Optional[Palette] = None
+) -> str:
+    """One line describing a completed Pdelay exchange estimate."""
+
+    pal = palette or Palette(False)
+    requester = format_clock_identity(measurement.requester_clock_identity)
+    responder = format_clock_identity(measurement.responder_clock_identity)
+    delay = measurement.propagation_delay_ns
+    ratio = measurement.neighbor_rate_ratio
+    delay_text = f"{delay:.1f} ns" if delay is not None else "n/a"
+    ratio_text = f"{ratio:.9f}" if ratio is not None else "n/a"
+    mode = "two-step" if measurement.two_step else "one-step"
+    return (
+        f"Pdelay {pal.cyan(requester)} port {measurement.requester_port_number}"
+        f" -> {pal.cyan(responder)} port {measurement.responder_port_number}"
+        f" seq {measurement.sequence_id} (domain {measurement.domain}, {mode}):"
+        f" propagation delay {delay_text}, rate ratio {ratio_text}"
+    )
+
+
+def _pdelay_measurement_stats(measurements: List[object]) -> Dict[str, Any]:
+    delays = [
+        m.propagation_delay_ns
+        for m in measurements
+        if m.propagation_delay_ns is not None
+    ]
+    ratios = [
+        m.neighbor_rate_ratio
+        for m in measurements
+        if m.neighbor_rate_ratio is not None
+    ]
+    return {
+        "count": len(measurements),
+        "mean_propagation_delay_ns": (
+            round(sum(delays) / len(delays), 3) if delays else None
+        ),
+        "last_propagation_delay_ns": round(delays[-1], 3) if delays else None,
+        "mean_rate_ratio": (round(sum(ratios) / len(ratios), 12) if ratios else None),
+        "last_rate_ratio": round(ratios[-1], 12) if ratios else None,
+    }
+
+
+def _pdelay_measurement_dict(measurement) -> Dict[str, Any]:
+    return {
+        "domain": measurement.domain,
+        "requester_clock_identity": format_clock_identity(
+            measurement.requester_clock_identity
+        ),
+        "requester_port_number": measurement.requester_port_number,
+        "responder_clock_identity": format_clock_identity(
+            measurement.responder_clock_identity
+        ),
+        "responder_port_number": measurement.responder_port_number,
+        "sequence_id": measurement.sequence_id,
+        "two_step": measurement.two_step,
+        "propagation_delay_ns": (
+            round(measurement.propagation_delay_ns, 3)
+            if measurement.propagation_delay_ns is not None
+            else None
+        ),
+        "neighbor_rate_ratio": (
+            round(measurement.neighbor_rate_ratio, 12)
+            if measurement.neighbor_rate_ratio is not None
+            else None
+        ),
+        "t1_ns": measurement.t1_ns,
+        "t2_ns": measurement.t2_ns,
+        "t3_ns": measurement.t3_ns,
+        "t4_ns": measurement.t4_ns,
+    }
 
 
 def format_summary(
@@ -549,6 +670,12 @@ def format_summary(
             details.append("Pdelay sequence unverified")
         else:
             details.append("Pdelay checks OK")
+    if stats.announce_count:
+        aerr = stats.announce_timing_error_count + stats.announce_protocol_error_count
+        if aerr:
+            details.append(_counted(aerr, "Announce check error"))
+        else:
+            details.append("Announce checks OK")
     if stats.pdelay_unmatched_responses:
         details.append(
             _counted(
@@ -691,6 +818,15 @@ def stats_as_dict(
                 "follow_ups": pdelay.followups,
                 "errors": [
                     _sequence_error_dict(error) for error in pdelay.errors
+                ],
+            }
+
+        measurements = stats.pdelay_measurements_for(clock.clock_identity)
+        if measurements:
+            entry["pdelay_measurements"] = {
+                **_pdelay_measurement_stats(measurements),
+                "exchanges": [
+                    _pdelay_measurement_dict(m) for m in measurements
                 ],
             }
 
@@ -861,6 +997,43 @@ def stats_as_dict(
                 ],
             }
 
+        announce_states = [
+            (key, state)
+            for key, state in stats.announce.items()
+            if key[1] == clock.clock_identity
+        ]
+        if announce_states:
+            entry["announce"] = {
+                "tx": clock.tx.get(11, 0),
+                "rx": stats.rx_count(clock, 11),
+                "messages": sum(s.count for _, s in announce_states),
+                "interval_checks": sum(s.interval_checks for _, s in announce_states),
+                "timing_errors": [
+                    _timing_error_dict(e)
+                    for _, s in announce_states
+                    for e in s.timing_errors
+                ],
+                "protocol_errors": [
+                    err for _, s in announce_states for err in s.protocol_errors
+                ],
+                "ports": [
+                    {
+                        "domain": key[0],
+                        "port": key[2],
+                        "messages": s.count,
+                        "last_log_message_interval": s.last_log_interval,
+                        "grandmaster_identity": (
+                            format_clock_identity(s.last_gm_identity)
+                            if s.last_gm_identity is not None
+                            else None
+                        ),
+                        "steps_removed": s.last_steps_removed,
+                        "time_source": s.last_time_source,
+                    }
+                    for key, s in sorted(announce_states)
+                ],
+            }
+
         clocks.append(entry)
 
     duration = stats.duration
@@ -870,6 +1043,18 @@ def stats_as_dict(
         "libpcap": libpcap,
         "result": "pass" if stats.passed else "fail",
         "error_count": stats.total_check_errors,
+        "scope": {
+            "profile": stats.config.profile,
+            "transport": "ethernet-layer2",
+            "ptp_version": 2,
+            "validation": [
+                "peer_delay",
+                "sync_follow_up",
+                "header_consistency",
+                "announce",
+            ],
+            "notes": "E2E Delay_Req/Delay_Resp are displayed but not validated.",
+        },
         "source": source,
         "domains_filter": domains_filter,
         "capture": {
@@ -916,6 +1101,15 @@ def stats_as_dict(
             "interval_target": stats.sync_interval,
             "errors": stats.sync_origin_error_count,
         },
+        "announce": {
+            "messages": stats.announce_count,
+            "intervals": stats.announce_interval_count,
+            "timing_errors": stats.announce_timing_error_count,
+            "protocol_errors": stats.announce_protocol_error_count,
+        },
+        "pdelay_measurements": _pdelay_measurement_stats(
+            stats.pdelay_measurements
+        ),
         "pdelay_timing": {
             "intervals": stats.pdelay_interval_count,
             "interval_target": stats.pdelay_interval,

@@ -36,6 +36,7 @@ def ptp_payload(
     requesting_clock_id: Optional[bytes] = None,
     requesting_port: int = 1,
     origin_timestamp_ns: Optional[int] = None,
+    log_message_interval: int = 0xFD,
 ) -> bytes:
     body_length = BODY_LENGTHS.get(message_type, 0)
     message_length = 34 + body_length
@@ -48,7 +49,9 @@ def ptp_payload(
     header[20:28] = clock_id
     header[28:30] = (1).to_bytes(2, "big")
     header[30:32] = sequence_id.to_bytes(2, "big")
-    header[33] = 0xFD  # logMessageInterval = -3 (125 ms)
+    # Signed 8-bit logMessageInterval. Sync/Follow_Up use -3 (125 ms);
+    # Announce is generated with 0 (1 s).
+    header[33] = log_message_interval & 0xFF
 
     body = bytearray(body_length)
     if origin_timestamp_ns is not None and body_length >= 10:
@@ -114,6 +117,7 @@ def build_sample() -> List[Tuple[float, bytes]]:
         requesting_clock_id: Optional[bytes] = None,
         requesting_port: int = 1,
         origin_timestamp_ns: Optional[int] = None,
+        log_message_interval: int = 0xFD,
     ) -> None:
         frames.append(
             (
@@ -128,6 +132,7 @@ def build_sample() -> List[Tuple[float, bytes]]:
                         requesting_clock_id=requesting_clock_id,
                         requesting_port=requesting_port,
                         origin_timestamp_ns=origin_timestamp_ns,
+                        log_message_interval=log_message_interval,
                     ),
                     source,
                     vlan_tags=tags,
@@ -143,14 +148,16 @@ def build_sample() -> List[Tuple[float, bytes]]:
             MASTER_ID,
             11,  # Announce
             sequence_id=index,
+            log_message_interval=0,
         )
     add(
-        2.500,
+        3.000,
         MASTER_MAC,
         MASTER_ID,
         11,
         sequence_id=3,
         tags=(100,),
+        log_message_interval=0,
     )
 
     # --- Sync + Follow_Up every 125 ms --------------------------------

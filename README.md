@@ -58,6 +58,9 @@ Clock identity: 00:1b:21:ff:fe:dd:ee:ff
   drive.
 - Sequence, interval and timestamp checks are evaluated per port while results
   are displayed per clock identity.
+- Announce RX/TX counts, interval checks (from `logMessageInterval`),
+  message-length/version checks and stability of grandmaster identity,
+  `stepsRemoved` and `timeSource` per `(domain, clockIdentity, port)`.
 - Configurable Sync/Pdelay intervals, follow-up timeout and tolerance, plus a
   `--strict` mode for CI/automation.
 - Installs a PTP-only BPF kernel filter for live capture so unrelated
@@ -168,6 +171,7 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
     --follow-up-timeout MS  two-step Follow_Up timeout (default 10 ms)
     --tolerance PCT     timing deviation tolerance (default 25%)
     --strict            exit with status 1 if any check fails
+    --show-pdelay       print per-exchange propagation delay / rate ratio
 -j, --json              machine readable JSON output
     --no-color          disable ANSI colors
 -q, --quiet             omit banner, source and summary lines
@@ -359,6 +363,37 @@ These results are also available in JSON as `sync_timing`,
 The nominal intervals, follow-up timeout and tolerance can be overridden with
 `--sync-interval`, `--pdelay-interval`, `--follow-up-timeout` and
 `--tolerance`.
+
+## Pdelay propagation-delay estimates
+
+For every completed `Pdelay_Req` / `Pdelay_Resp` /
+`Pdelay_Resp_Follow_Up` exchange (same clock identity, port and sequence
+id), `pyptpchecker` estimates the link propagation delay and the neighbor
+rate ratio:
+
+```
+meanPathDelay = [(t4 - t1) - (t3 - t2) * rateRatio - correction] / 2
+rateRatio     = (t2[n] - t2[n-1]) / (t1[n] - t1[n-1])
+```
+
+`t1`/`t4` are the capture timestamps of the request and response, `t2` is the
+`requestReceiptTimestamp` from the response and `t3` is the
+`responseOriginTimestamp` from the follow-up (two-step).  One-step
+`Pdelay_Resp` messages carry the turnaround in `correctionField`, which is
+used instead of `t3 - t2`.  Because `t1`/`t4` come from capture timestamps,
+the values include capture latency and are indicative rather than
+calibrated.
+
+`--show-pdelay` prints one line per completed exchange while the capture is
+being processed:
+
+```
+Pdelay 00:1b:21:ff:fe:aa:bb:cc port 1 -> 00:1b:21:ff:fe:dd:ee:ff port 1 seq 1 (domain 0, two-step): propagation delay 475000.0 ns, rate ratio 1.000000000
+```
+
+The per-clock table also shows a `Pdelay measurements` line, and JSON includes
+`pdelay_measurements` at both capture and clock level with the estimated
+nanosecond delay, rate ratio and the `t1`..`t4` values.
 
 ## Per-port validation and protocol checks
 

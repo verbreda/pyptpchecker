@@ -1,0 +1,681 @@
+"""Peer-delay (Pdelay) validation (per port identity)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+from ..config import AnalysisConfig
+from ..model import (
+    FOLLOW_UP_EPSILON,
+    PDELAY_REQ,
+    PDELAY_RESP,
+    PDELAY_RESP_FOLLOW_UP,
+    ProtocolError,
+    PtpMessage,
+    SequenceError,
+    TimingError,
+    format_clock_identity,
+)
+from .common import timestamp_delta_ns
+
+
+@dataclass
+class PendingPdelay:
+    sequence: int
+    timestamp: float
+    request_timestamp: float = 0.0
+    request_ingress_ns: Optional[int] = None  # not available from wire; placeholder
+    response_seen: bool = False
+    followup_seen: bool = False
+    responder_clock_identity: Optional[bytes] = None
+    responder_port_number: Optional[int] = None
+    response_two_step: Optional[bool] = None
+    response_receipt_timestamp_ns: Optional[int] = None
+    response_timestamp: Optional[float] = None
+    response_correction_ns: float = 0.0
+    followup_correction_ns: float = 0.0
+    response_origin_timestamp_ns: Optional[int] = None
+    emitted: bool = False
+
+
+@dataclass
+class PdelayMeasurement:
+    domain: int
+    requester_clock_identity: bytes
+    requester_port_number: int
+    responder_clock_identity: bytes
+    responder_port_number: int
+    sequence_id: int
+    propagation_delay_ns: Optional[float] = None
+    neighbor_rate_ratio: Optional[float] = None
+    t1_ns: Optional[int] = None
+    t2_ns: Optional[int] = None
+    t3_ns: Optional[int] = None
+    t4_ns: Optional[int] = None
+    two_step: bool = False
+    one_step_turnaround_ns: Optional[float] = None
+
+
+@dataclass
+class PdelayState:
+    """Pdelay request/response validation state for one requester clock."""
+
+    requests: int = 0
+    responses: int = 0
+    followups: int = 0
+    errors: List[SequenceError] = field(default_factory=list)
+    pending_by_port: Dict[int, List[PendingPdelay]] = field(default_factory=dict)
+    timing_errors: List[TimingError] = field(default_factory=list)
+    interval_checks: int = 0
+    peer_by_port: Dict[int, Tuple[bytes, int]] = field(default_factory=dict)
+    protocol_errors: List[ProtocolError] = field(default_factory=list)
+    measurements: List[PdelayMeasurement] = field(default_factory=list)
+
+
+@dataclass
+class PendingFollowUp:
+    sequence: int
+    timestamp: float
+    port_number: int = 1
+    followup_seen: bool = False
+    timeout_reported: bool = False
+
+
+@dataclass
+class PdelayTwoStepState:
+    """Two-step Pdelay_Resp follow-up timing for one responder clock."""
+
+    responses: int = 0
+    followups: int = 0
+    errors: List[TimingError] = field(default_factory=list)
+    pending_by_port: Dict[int, List[PendingFollowUp]] = field(default_factory=dict)
+
+
+@dataclass
+class PdelayTimestampState:
+    """Pdelay response body timestamp progression for one clock."""
+
+    request_receipt_checks: int = 0
+    response_origin_checks: int = 0
+    last_request_receipt_by_port: Dict[int, int] = field(default_factory=dict)
+    last_response_origin_by_port: Dict[int, int] = field(default_factory=dict)
+    errors: List[TimingError] = field(default_factory=list)
+
+
+class PdelayAnalyzer:
+    def __init__(self, config: AnalysisConfig, on_measurement=None) -> None:
+        self.config = config
+        # Keyed by (domain, clock_identity) to support multi-domain captures.
+        self.states: Dict[Tuple[int, bytes], PdelayState] = {}
+        self.two_step: Dict[Tuple[int, bytes], PdelayTwoStepState] = {}
+        self.timestamps: Dict[Tuple[int, bytes], PdelayTimestampState] = {}
+        self.unmatched_responses = 0
+        self.unmatched_followups = 0
+        self.unparsed = 0
+        # optional callback(measurement) for runtime printing
+        self.on_measurement = on_measurement
+        # Last completed exchange per (domain, requester, req port,
+        # responder, responder port), used to derive the rate ratio.
+        self._last_complete: Dict[
+            Tuple[int, bytes, int, bytes, int], PdelayMeasurement
+        ] = {}
+
+    def observe(
+        self,
+        message: PtpMessage,
+        timestamp: float,
+        previous_sequence: Optional[int],
+        previous_timestamp: Optional[float],
+    ) -> None:
+        self._check_sequence(message, timestamp, previous_sequence)
+        self._check_two_step(message, timestamp)
+        self._check_timestamp_progression(message, timestamp)
+        self._check_interval(message, timestamp, previous_timestamp)
+
+    def _check_sequence(
+        self,
+        message: PtpMessage,
+        timestamp: float,
+        previous_sequence: Optional[int],
+    ) -> None:
+        message_type = message.message_type
+
+        if message_type == PDELAY_REQ:
+            key = (message.domain, message.clock_identity)
+            state = self.states.setdefault(key, PdelayState())
+            state.requests += 1
+            pending = state.pending_by_port.setdefault(message.port_number, [])
+            pending.append(
+                PendingPdelay(
+                    sequence=message.sequence_id,
+                    timestamp=timestamp,
+                    request_timestamp=timestamp,
+                    request_ingress_ns=message.origin_timestamp_ns,
+                )
+            )
+            if len(pending) > 32:
+                del pending[:-32]
+
+            if previous_sequence is not None:
+                expected = (previous_sequence + 1) & 0xFFFF
+                if message.sequence_id != expected:
+                    state.errors.append(
+                        SequenceError(
+                            kind="request",
+                            message_type=message_type,
+                            expected=expected,
+                            actual=message.sequence_id,
+                            timestamp=timestamp,
+                            source_clock_identity=message.clock_identity,
+                            source_port_number=message.port_number,
+                        )
+                    )
+            return
+
+        if message_type not in (PDELAY_RESP, PDELAY_RESP_FOLLOW_UP):
+            return
+
+        requester = message.requesting_clock_identity
+        requester_port = message.requesting_port_number
+        if requester is None or requester_port is None:
+            self.unparsed += 1
+            return
+
+        state = self.states.get((message.domain, requester))
+        if state is None:
+            if message_type == PDELAY_RESP:
+                self.unmatched_responses += 1
+            else:
+                self.unmatched_followups += 1
+            return
+
+        pending = state.pending_by_port.get(requester_port)
+        if not pending:
+            if message_type == PDELAY_RESP:
+                self.unmatched_responses += 1
+            else:
+                self.unmatched_followups += 1
+            return
+
+        if message_type == PDELAY_RESP:
+            state.responses += 1
+            kind = "response"
+        else:
+            state.followups += 1
+            kind = "follow_up"
+
+        matched = next(
+            (e for e in reversed(pending) if e.sequence == message.sequence_id),
+            None,
+        )
+        if matched is None:
+            if message_type == PDELAY_RESP:
+                expected = next(
+                    (e.sequence for e in pending if not e.response_seen),
+                    pending[0].sequence,
+                )
+            else:
+                expected = next(
+                    (e.sequence for e in pending if not e.followup_seen),
+                    pending[0].sequence,
+                )
+            state.errors.append(
+                SequenceError(
+                    kind=kind,
+                    message_type=message_type,
+                    expected=expected,
+                    actual=message.sequence_id,
+                    timestamp=timestamp,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+            return
+
+        source = (message.clock_identity, message.port_number)
+        requester_key = (requester, requester_port)
+
+        if message_type == PDELAY_RESP:
+            matched.response_seen = True
+            matched.responder_clock_identity = message.clock_identity
+            matched.responder_port_number = message.port_number
+            matched.response_two_step = message.two_step
+            matched.response_receipt_timestamp_ns = message.request_receipt_timestamp_ns
+            matched.response_timestamp = timestamp
+            matched.response_correction_ns = message.correction_field_ns
+            # One-step responses can be evaluated immediately; two-step
+            # responses wait for the follow-up that carries responseOrigin.
+            if not message.two_step:
+                self._maybe_emit_measurement(
+                    message.domain, requester, requester_port, matched, state
+                )
+
+            if source == requester_key:
+                state.protocol_errors.append(
+                    ProtocolError(
+                        kind="self_response",
+                        message_type=PDELAY_RESP,
+                        timestamp=timestamp,
+                        sequence_id=message.sequence_id,
+                        detail=(
+                            f"Pdelay_Resp seq {message.sequence_id}: "
+                            "responder has the requester port identity"
+                        ),
+                        source_clock_identity=message.clock_identity,
+                        source_port_number=message.port_number,
+                    )
+                )
+
+            expected_peer = state.peer_by_port.get(requester_port)
+            if expected_peer is None:
+                state.peer_by_port[requester_port] = source
+            elif source != expected_peer:
+                state.protocol_errors.append(
+                    ProtocolError(
+                        kind="peer_mismatch",
+                        message_type=PDELAY_RESP,
+                        timestamp=timestamp,
+                        sequence_id=message.sequence_id,
+                        detail=(
+                            f"Pdelay_Resp seq {message.sequence_id}: expected peer "
+                            f"{format_clock_identity(expected_peer[0])} port "
+                            f"{expected_peer[1]}, got "
+                            f"{format_clock_identity(source[0])} port {source[1]}"
+                        ),
+                        source_clock_identity=message.clock_identity,
+                        source_port_number=message.port_number,
+                    )
+                )
+            return
+
+        matched.followup_seen = True
+        matched.response_origin_timestamp_ns = message.response_origin_timestamp_ns
+        matched.followup_correction_ns = message.correction_field_ns
+        self._maybe_emit_measurement(
+            message.domain, requester, requester_port, matched, state
+        )
+        if matched.response_seen:
+            responder = (
+                matched.responder_clock_identity,
+                matched.responder_port_number,
+            )
+            if responder != source:
+                state.protocol_errors.append(
+                    ProtocolError(
+                        kind="follow_up_source",
+                        message_type=PDELAY_RESP_FOLLOW_UP,
+                        timestamp=timestamp,
+                        sequence_id=message.sequence_id,
+                        detail=(
+                            f"Pdelay_Resp_Follow_Up seq {message.sequence_id}: "
+                            "source differs from Pdelay_Resp"
+                        ),
+                        source_clock_identity=message.clock_identity,
+                        source_port_number=message.port_number,
+                    )
+                )
+            if matched.response_two_step is False:
+                state.protocol_errors.append(
+                    ProtocolError(
+                        kind="unexpected_follow_up",
+                        message_type=PDELAY_RESP_FOLLOW_UP,
+                        timestamp=timestamp,
+                        sequence_id=message.sequence_id,
+                        detail=(
+                            f"Pdelay_Resp_Follow_Up seq {message.sequence_id}: "
+                            "unexpected for a one-step Pdelay_Resp"
+                        ),
+                        source_clock_identity=message.clock_identity,
+                        source_port_number=message.port_number,
+                    )
+                )
+
+            receipt_ns = matched.response_receipt_timestamp_ns
+            origin_ns = message.response_origin_timestamp_ns
+            if receipt_ns is not None and origin_ns is not None:
+                delta = timestamp_delta_ns(origin_ns, receipt_ns)
+                if (
+                    delta
+                    > (self.config.follow_up_timeout + FOLLOW_UP_EPSILON)
+                    * 1_000_000_000
+                ):
+                    state.protocol_errors.append(
+                        ProtocolError(
+                            kind="pdelay_timestamp_order",
+                            message_type=PDELAY_RESP_FOLLOW_UP,
+                            timestamp=timestamp,
+                            sequence_id=message.sequence_id,
+                            detail=(
+                                f"Pdelay_Resp_Follow_Up seq {message.sequence_id}: "
+                                "responseOriginTimestamp is "
+                                f"{delta / 1_000_000.0:.1f} ms after "
+                                "requestReceiptTimestamp "
+                                f"(limit {self.config.follow_up_timeout * 1000:.0f} ms)"
+                            ),
+                            source_clock_identity=message.clock_identity,
+                            source_port_number=message.port_number,
+                        )
+                    )
+
+    def _check_two_step(self, message: PtpMessage, timestamp: float) -> None:
+        message_type = message.message_type
+        if message_type == PDELAY_RESP:
+            if not message.two_step:
+                return
+            key = (message.domain, message.clock_identity)
+            state = self.two_step.setdefault(key, PdelayTwoStepState())
+            state.responses += 1
+            pending = state.pending_by_port.setdefault(message.port_number, [])
+            pending.append(
+                PendingFollowUp(
+                    sequence=message.sequence_id,
+                    timestamp=timestamp,
+                    port_number=message.port_number,
+                )
+            )
+            if len(pending) > 32:
+                del pending[:-32]
+            return
+
+        if message_type != PDELAY_RESP_FOLLOW_UP:
+            return
+
+        state = self.two_step.get((message.domain, message.clock_identity))
+        if state is None:
+            return
+        pending = state.pending_by_port.get(message.port_number)
+        if not pending:
+            return
+        matched = next(
+            (e for e in reversed(pending) if e.sequence == message.sequence_id),
+            None,
+        )
+        if matched is None:
+            return
+        state.followups += 1
+        matched.followup_seen = True
+        latency = timestamp - matched.timestamp
+        if not matched.timeout_reported and (
+            latency < 0 or latency > self.config.follow_up_timeout + FOLLOW_UP_EPSILON
+        ):
+            state.errors.append(
+                TimingError(
+                    kind="pdelay_follow_up",
+                    message_type=PDELAY_RESP,
+                    timestamp=timestamp,
+                    expected=self.config.follow_up_timeout,
+                    actual=latency,
+                    sequence_id=message.sequence_id,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+
+    def _maybe_emit_measurement(
+        self,
+        domain: int,
+        requester: bytes,
+        requester_port: int,
+        matched: PendingPdelay,
+        state: PdelayState,
+    ) -> None:
+        """Emit a propagation-delay / rate-ratio estimate for one exchange.
+
+        Uses the four Pdelay timestamps:
+          t1 = Pdelay_Req capture timestamp (requester side observer)
+          t2 = Pdelay_Resp requestReceiptTimestamp (responder clock)
+          t3 = Pdelay_Resp_Follow_Up responseOriginTimestamp (responder clock)
+          t4 = Pdelay_Resp capture timestamp (requester side observer)
+
+        meanPathDelay = [(t4 - t1) - (t3 - t2) * rateRatio - correction] / 2
+        rateRatio     = (t2[n] - t2[n-1]) / (t1[n] - t1[n-1])
+
+        For one-step Pdelay_Resp there is no t3 on the wire; the responder
+        turnaround is carried in the correctionField and is used instead.
+        t1/t4 come from capture timestamps, so the estimates include capture
+        latency; they are indicative rather than calibrated measurements.
+        """
+        responder = matched.responder_clock_identity
+        responder_port = matched.responder_port_number
+        if responder is None or responder_port is None:
+            return
+        if not matched.response_seen or matched.emitted:
+            return
+        if matched.response_two_step and not matched.followup_seen:
+            return
+
+        t1_capture_ns = round(matched.request_timestamp * 1_000_000_000)
+        t4_capture_ns = round(
+            (matched.response_timestamp or matched.timestamp) * 1_000_000_000
+        )
+        t2 = matched.response_receipt_timestamp_ns
+        t3 = matched.response_origin_timestamp_ns
+        corr_ns = matched.response_correction_ns + matched.followup_correction_ns
+
+        key = (domain, requester, requester_port, responder, responder_port)
+        previous = self._last_complete.get(key)
+
+        rate_ratio: Optional[float] = None
+        if (
+            previous is not None
+            and previous.t2_ns is not None
+            and previous.t1_ns is not None
+            and t2 is not None
+        ):
+            delta_t2 = t2 - previous.t2_ns
+            delta_t1 = t1_capture_ns - previous.t1_ns
+            if delta_t1:
+                rate_ratio = delta_t2 / delta_t1
+                # Ignore implausible ratios (huge capture gaps, resets).
+                if rate_ratio <= 0.5 or rate_ratio >= 1.5:
+                    rate_ratio = None
+
+        ratio = rate_ratio if rate_ratio is not None else 1.0
+        propagation_delay_ns: Optional[float] = None
+        one_step_turnaround_ns: Optional[float] = None
+
+        if t2 is not None and t3 is not None:
+            turnaround_ns = t3 - t2
+            propagation_delay_ns = (
+                (t4_capture_ns - t1_capture_ns)
+                - turnaround_ns * ratio
+                - corr_ns
+            ) / 2.0
+        elif t2 is not None and not matched.response_two_step:
+            # One-step: correctionField carries the responder turnaround time.
+            one_step_turnaround_ns = matched.response_correction_ns
+            propagation_delay_ns = (
+                (t4_capture_ns - t1_capture_ns)
+                - one_step_turnaround_ns * ratio
+            ) / 2.0
+
+        measurement = PdelayMeasurement(
+            domain=domain,
+            requester_clock_identity=requester,
+            requester_port_number=requester_port,
+            responder_clock_identity=responder,
+            responder_port_number=responder_port,
+            sequence_id=matched.sequence,
+            propagation_delay_ns=propagation_delay_ns,
+            neighbor_rate_ratio=rate_ratio,
+            t1_ns=t1_capture_ns,
+            t2_ns=t2,
+            t3_ns=t3,
+            t4_ns=t4_capture_ns,
+            two_step=bool(matched.response_two_step),
+            one_step_turnaround_ns=one_step_turnaround_ns,
+        )
+        matched.emitted = True
+        self._last_complete[key] = measurement
+        state.measurements.append(measurement)
+        if self.on_measurement is not None:
+            self.on_measurement(measurement)
+
+    def _check_timestamp_progression(
+        self, message: PtpMessage, timestamp: float
+    ) -> None:
+        message_type = message.message_type
+        if message_type == PDELAY_RESP:
+            value = message.request_receipt_timestamp_ns
+            kind = "pdelay_request_receipt"
+        elif message_type == PDELAY_RESP_FOLLOW_UP:
+            value = message.response_origin_timestamp_ns
+            kind = "pdelay_response_origin"
+        else:
+            return
+        if value is None:
+            return
+
+        key = (message.domain, message.clock_identity)
+        state = self.timestamps.setdefault(key, PdelayTimestampState())
+        if message_type == PDELAY_RESP:
+            previous = state.last_request_receipt_by_port.get(message.port_number)
+            state.last_request_receipt_by_port[message.port_number] = value
+        else:
+            previous = state.last_response_origin_by_port.get(message.port_number)
+            state.last_response_origin_by_port[message.port_number] = value
+        if previous is None:
+            return
+
+        if message_type == PDELAY_RESP:
+            state.request_receipt_checks += 1
+        else:
+            state.response_origin_checks += 1
+
+        actual = timestamp_delta_ns(value, previous) / 1_000_000_000.0
+        lower = self.config.pdelay_interval * (1.0 - self.config.tolerance)
+        upper = self.config.pdelay_interval * (1.0 + self.config.tolerance)
+        if actual < lower or actual > upper:
+            state.errors.append(
+                TimingError(
+                    kind=kind,
+                    message_type=message_type,
+                    timestamp=timestamp,
+                    expected=self.config.pdelay_interval,
+                    actual=actual,
+                    tolerance=self.config.tolerance,
+                    sequence_id=message.sequence_id,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+
+    def _check_interval(
+        self, message: PtpMessage, timestamp: float, previous_timestamp: Optional[float]
+    ) -> None:
+        if message.message_type != PDELAY_REQ or previous_timestamp is None:
+            return
+        state = self.states.get((message.domain, message.clock_identity))
+        if state is None:
+            return
+        state.interval_checks += 1
+        actual = timestamp - previous_timestamp
+        lower = self.config.pdelay_interval * (1.0 - self.config.tolerance)
+        upper = self.config.pdelay_interval * (1.0 + self.config.tolerance)
+        if actual < lower or actual > upper:
+            state.timing_errors.append(
+                TimingError(
+                    kind="pdelay_interval",
+                    message_type=message.message_type,
+                    timestamp=timestamp,
+                    expected=self.config.pdelay_interval,
+                    actual=actual,
+                    tolerance=self.config.tolerance,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+
+    def finalize(self, now: float) -> None:
+        for (domain, clock_identity), state in self.two_step.items():
+            for pending_entries in state.pending_by_port.values():
+                for pending in pending_entries:
+                    if (
+                        not pending.followup_seen
+                        and not pending.timeout_reported
+                        and now - pending.timestamp
+                        > self.config.follow_up_timeout + FOLLOW_UP_EPSILON
+                    ):
+                        state.errors.append(
+                            TimingError(
+                                kind="pdelay_follow_up",
+                                message_type=PDELAY_RESP,
+                                timestamp=pending.timestamp,
+                                expected=self.config.follow_up_timeout,
+                                actual=None,
+                                sequence_id=pending.sequence,
+                                source_clock_identity=clock_identity,
+                                source_port_number=pending.port_number,
+                            )
+                        )
+                        pending.timeout_reported = True
+
+    # Aggregates
+    @property
+    def request_count(self) -> int:
+        return sum(s.requests for s in self.states.values())
+
+    @property
+    def response_count(self) -> int:
+        return sum(s.responses for s in self.states.values())
+
+    @property
+    def followup_count(self) -> int:
+        return sum(s.followups for s in self.states.values())
+
+    @property
+    def error_count(self) -> int:
+        return sum(len(s.errors) for s in self.states.values())
+
+    @property
+    def protocol_error_count(self) -> int:
+        return sum(len(s.protocol_errors) for s in self.states.values())
+
+    @property
+    def interval_count(self) -> int:
+        return sum(s.interval_checks for s in self.states.values())
+
+    @property
+    def two_step_count(self) -> int:
+        return sum(s.responses for s in self.two_step.values())
+
+    @property
+    def two_step_followup_count(self) -> int:
+        return sum(s.followups for s in self.two_step.values())
+
+    @property
+    def timing_error_count(self) -> int:
+        return sum(len(s.timing_errors) for s in self.states.values()) + sum(
+            len(s.errors) for s in self.two_step.values()
+        )
+
+    @property
+    def request_receipt_interval_count(self) -> int:
+        return sum(s.request_receipt_checks for s in self.timestamps.values())
+
+    @property
+    def response_origin_interval_count(self) -> int:
+        return sum(s.response_origin_checks for s in self.timestamps.values())
+
+    @property
+    def request_receipt_error_count(self) -> int:
+        return sum(
+            1
+            for s in self.timestamps.values()
+            for e in s.errors
+            if e.kind == "pdelay_request_receipt"
+        )
+
+    @property
+    def response_origin_error_count(self) -> int:
+        return sum(
+            1
+            for s in self.timestamps.values()
+            for e in s.errors
+            if e.kind == "pdelay_response_origin"
+        )
+
+    @property
+    def timestamp_error_count(self) -> int:
+        return sum(len(s.errors) for s in self.timestamps.values())

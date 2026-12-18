@@ -392,6 +392,74 @@ class CliTests(unittest.TestCase):
         self.assertIn("Last TX seq", stdout)
         self.assertIn("Pdelay sequence: OK", stdout)
 
+    def test_pdelay_measurement_reporting(self) -> None:
+        path = self.directory / "pdelay-measurements.pcap"
+        write_pcap(
+            path,
+            [
+                (
+                    1.0,
+                    ethernet_frame(
+                        ptp_payload(
+                            2,
+                            clock_identity=MASTER,
+                            sequence_id=7,
+                            port_number=1,
+                        )
+                    ),
+                ),
+                (
+                    1.001,
+                    ethernet_frame(
+                        ptp_payload(
+                            3,
+                            clock_identity=SLAVE,
+                            sequence_id=7,
+                            port_number=2,
+                            flags=0x0200,
+                            requesting_clock_identity=MASTER,
+                            requesting_port_number=1,
+                            origin_timestamp_ns=5_000_000_000,
+                        )
+                    ),
+                ),
+                (
+                    1.0011,
+                    ethernet_frame(
+                        ptp_payload(
+                            10,
+                            clock_identity=SLAVE,
+                            sequence_id=7,
+                            port_number=2,
+                            requesting_clock_identity=MASTER,
+                            requesting_port_number=1,
+                            origin_timestamp_ns=5_000_100_000,
+                        )
+                    ),
+                ),
+            ],
+        )
+
+        code, stdout, stderr = _run(["-r", str(path), "--json"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["pdelay_measurements"]["count"], 1)
+        self.assertAlmostEqual(
+            data["pdelay_measurements"]["last_propagation_delay_ns"],
+            450_000.0,
+            places=1,
+        )
+        clocks = {entry["clock_identity"]: entry for entry in data["clocks"]}
+        master = clocks[format_clock_identity(MASTER)]
+        self.assertEqual(master["pdelay_measurements"]["count"], 1)
+
+        code, stdout, stderr = _run(["-r", str(path), "--show-pdelay"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("propagation delay", stdout)
+        self.assertIn("rate ratio", stdout)
+        self.assertIn("seq 7", stdout)
+        self.assertIn("Pdelay measurements: OK", stdout)
+
     def test_sync_sequence_reporting(self) -> None:
         path = self.directory / "sync.pcap"
         write_pcap(

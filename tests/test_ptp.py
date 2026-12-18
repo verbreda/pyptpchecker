@@ -5,11 +5,8 @@ from __future__ import annotations
 import unittest
 from typing import Optional
 
-from pyptpchecker.pcap import (
-    DLT_EN10MB,
-    DLT_LINUX_SLL,
-    DLT_LINUX_SLL2,
-)
+from pyptpchecker.model import ANNOUNCE
+from pyptpchecker.pcap import DLT_EN10MB, DLT_LINUX_SLL, DLT_LINUX_SLL2
 from pyptpchecker.ptp import (
     FOLLOW_UP,
     FOLLOW_UP_TIMEOUT,
@@ -605,6 +602,413 @@ class PdelaySequenceTests(unittest.TestCase):
         frame = ethernet_frame(ptp_payload(PDELAY_RESP, body_length=10))
         stats.add_frame(frame, DLT_EN10MB, 1.0)
         self.assertEqual(stats.pdelay_unparsed, 1)
+
+
+class MultiDomainMasterTests(unittest.TestCase):
+    def test_multiple_masters_and_domains(self) -> None:
+        master_a = MASTER
+        master_b = OTHER
+        slave = SLAVE
+        stats = PtpStats()
+
+        # Domain 0: master_a is grandmaster.
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    SYNC,
+                    clock_identity=master_a,
+                    domain=0,
+                    sequence_id=1,
+                    flags=0x0200,
+                )
+            ),
+            DLT_EN10MB,
+            1.0,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    FOLLOW_UP, clock_identity=master_a, domain=0, sequence_id=1
+                )
+            ),
+            DLT_EN10MB,
+            1.001,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    PDELAY_REQ,
+                    clock_identity=slave,
+                    domain=0,
+                    sequence_id=10,
+                    port_number=2,
+                )
+            ),
+            DLT_EN10MB,
+            1.010,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    PDELAY_RESP,
+                    clock_identity=master_a,
+                    domain=0,
+                    sequence_id=10,
+                    port_number=1,
+                    flags=0x0200,
+                    requesting_clock_identity=slave,
+                    requesting_port_number=2,
+                )
+            ),
+            DLT_EN10MB,
+            1.011,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    PDELAY_RESP_FOLLOW_UP,
+                    clock_identity=master_a,
+                    domain=0,
+                    sequence_id=10,
+                    port_number=1,
+                    requesting_clock_identity=slave,
+                    requesting_port_number=2,
+                )
+            ),
+            DLT_EN10MB,
+            1.012,
+        )
+
+        # Domain 1: master_b is grandmaster (independent domain).
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    SYNC,
+                    clock_identity=master_b,
+                    domain=1,
+                    sequence_id=1,
+                    flags=0x0200,
+                )
+            ),
+            DLT_EN10MB,
+            2.0,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    FOLLOW_UP, clock_identity=master_b, domain=1, sequence_id=1
+                )
+            ),
+            DLT_EN10MB,
+            2.001,
+        )
+
+        stats.finalize(3.0)
+
+        self.assertIn(master_a, stats.clocks)
+        self.assertIn(master_b, stats.clocks)
+        self.assertIn(slave, stats.clocks)
+        self.assertEqual(stats.clocks[master_a].domains, {0})
+        self.assertEqual(stats.clocks[master_b].domains, {1})
+        # Per-domain records are tracked separately.
+        self.assertIn((0, master_a), stats.clock_records)
+        self.assertIn((1, master_b), stats.clock_records)
+        # No cross-domain check errors.
+        self.assertEqual(stats.total_check_errors, 0)
+
+    def test_same_clock_identity_different_domains_sequence_isolated(self) -> None:
+        stats = PtpStats()
+        # Same clock identity appears in domain 0 and 1 with independent sequences.
+        # Sequence/timing checks are keyed by (domain, clock, port), so they must
+        # not cross-contaminate. Header consistency will report domainNumber change
+        # per requirement (same clock identity must use consistent fields).
+        for ts, seq in [(1.0, 1), (1.125, 2)]:
+            stats.add_frame(
+                ethernet_frame(
+                    ptp_payload(
+                        SYNC, clock_identity=MASTER, domain=0, sequence_id=seq
+                    )
+                ),
+                DLT_EN10MB,
+                ts,
+            )
+        for ts, seq in [(2.0, 100), (2.125, 101)]:
+            stats.add_frame(
+                ethernet_frame(
+                    ptp_payload(
+                        SYNC, clock_identity=MASTER, domain=1, sequence_id=seq
+                    )
+                ),
+                DLT_EN10MB,
+                ts,
+            )
+        stats.finalize(3.0)
+        # No sequence/timing/protocol errors from cross-domain mixing.
+        self.assertEqual(stats.sync_error_count, 0)
+        self.assertEqual(stats.sync_timing_error_count, 0)
+        self.assertEqual(stats.pdelay_error_count, 0)
+        self.assertEqual(stats.clocks[MASTER].domains, {0, 1})
+        self.assertEqual(stats.clock_records[(0, MASTER)].last_sequence[SYNC], 2)
+        self.assertEqual(stats.clock_records[(1, MASTER)].last_sequence[SYNC], 101)
+        # Domain number inconsistency is reported by header-field check.
+        self.assertEqual(stats.header_inconsistent_clock_count, 1)
+
+
+class AnnounceTests(unittest.TestCase):
+    def _announce(self, ts, seq=0, domain=0, clock=MASTER, port=1, version=2,
+                  log_interval=0, gm=None, steps=0, time_source=0xA0,
+                  msg_len_pad=64):
+        payload = bytearray(ptp_payload(
+            ANNOUNCE, clock_identity=clock, domain=domain, sequence_id=seq,
+            port_number=port, version=version,
+        ))
+        payload = bytearray(payload.ljust(msg_len_pad, b"\x00"))
+        payload[33] = log_interval & 0xFF
+        body = 34
+        gm_id = MASTER if gm is None else gm
+        payload[body + 19:body + 27] = gm_id
+        payload[body + 27:body + 29] = steps.to_bytes(2, "big")
+        payload[body + 29] = time_source
+        return ethernet_frame(bytes(payload)), ts
+
+    def test_announce_interval_ok_and_counts(self):
+        stats = PtpStats()
+        for i, ts in enumerate([1.0, 2.0, 3.0]):
+            frame, t = self._announce(ts, seq=i)
+            stats.add_frame(frame, DLT_EN10MB, t)
+        stats.finalize(4.0)
+        self.assertEqual(stats.announce_count, 3)
+        self.assertEqual(stats.announce_interval_count, 2)
+        self.assertEqual(stats.announce_timing_error_count, 0)
+        self.assertEqual(stats.announce_protocol_error_count, 0)
+        self.assertEqual(stats.clocks[MASTER].tx[ANNOUNCE], 3)
+
+    def test_announce_interval_bad(self):
+        stats = PtpStats()
+        for i, ts in enumerate([1.0, 2.5, 3.5]):
+            frame, t = self._announce(ts, seq=i, log_interval=0)
+            stats.add_frame(frame, DLT_EN10MB, t)
+        stats.finalize(4.0)
+        self.assertEqual(stats.announce_timing_error_count, 1)
+
+    def test_announce_version_mismatch_cross_checked(self):
+        stats = PtpStats()
+        # v2 sync establishes baseline
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(SYNC, clock_identity=MASTER, domain=0, sequence_id=1)
+            ),
+            DLT_EN10MB,
+            1.0,
+        )
+        # announce with bad version is seen by header/announce analyzers
+        bad = bytearray(
+            ptp_payload(
+                ANNOUNCE, clock_identity=MASTER, domain=0, sequence_id=2, version=1
+            )
+        )
+        bad = bytearray(bad.ljust(64, b"\x00"))
+        bad[33] = 0
+        stats.add_frame(ethernet_frame(bytes(bad)), DLT_EN10MB, 2.0)
+        stats.finalize(3.0)
+        self.assertGreaterEqual(stats.announce_protocol_error_count, 1)
+        # header cross-check flags version inconsistency for same clock identity
+        self.assertGreaterEqual(stats.header_field_mismatch_count, 1)
+
+    def test_announce_field_change_reported(self):
+        stats = PtpStats()
+        f1, t1 = self._announce(1.0, seq=0, gm=MASTER, steps=0, time_source=0xA0)
+        f2, t2 = self._announce(2.0, seq=1, gm=OTHER, steps=1, time_source=0x90)
+        stats.add_frame(f1, DLT_EN10MB, t1)
+        stats.add_frame(f2, DLT_EN10MB, t2)
+        stats.finalize(3.0)
+        self.assertGreaterEqual(stats.announce_protocol_error_count, 1)
+
+    def test_announce_rx_tx_counts(self):
+        stats = PtpStats()
+        # MASTER transmits, OTHER also transmits -> each sees other's as RX
+        for i, ts in enumerate([1.0, 2.0]):
+            f, t = self._announce(ts, seq=i, clock=MASTER)
+            stats.add_frame(f, DLT_EN10MB, t)
+        f, t = self._announce(1.5, seq=0, clock=OTHER)
+        stats.add_frame(f, DLT_EN10MB, t)
+        stats.finalize(3.0)
+        self.assertEqual(stats.clocks[MASTER].tx[ANNOUNCE], 2)
+        self.assertEqual(stats.rx_count(stats.clocks[MASTER], ANNOUNCE), 1)
+        self.assertEqual(stats.clocks[OTHER].tx[ANNOUNCE], 1)
+        self.assertEqual(stats.rx_count(stats.clocks[OTHER], ANNOUNCE), 2)
+
+    def test_announce_multidomain_isolated(self):
+        stats = PtpStats()
+        # same clock/port but different domains: independent intervals
+        for i, ts in enumerate([1.0, 2.0]):
+            f, t = self._announce(ts, seq=i, domain=0, clock=MASTER)
+            stats.add_frame(f, DLT_EN10MB, t)
+        for i, ts in enumerate([10.0, 11.0]):
+            f, t = self._announce(ts, seq=i, domain=1, clock=MASTER)
+            stats.add_frame(f, DLT_EN10MB, t)
+        stats.finalize(12.0)
+        self.assertEqual(stats.announce_timing_error_count, 0)
+        # domain inconsistency is reported by header per-clock check (expected)
+        self.assertEqual(stats.announce_protocol_error_count, 0)
+
+
+class PdelayMeasurementTests(unittest.TestCase):
+    def _req(self, seq, ts, domain=0, clock=MASTER, port=1):
+        return ethernet_frame(
+            ptp_payload(
+                PDELAY_REQ,
+                clock_identity=clock,
+                domain=domain,
+                sequence_id=seq,
+                port_number=port,
+            )
+        ), ts
+
+    def _resp(self, seq, ts, *, domain=0, clock=OTHER, port=2,
+              requester=MASTER, requester_port=1, two_step=True,
+              receipt_ns=5_000_000_000, correction_raw=0):
+        flags = PTP_FLAG_TWO_STEP if two_step else 0
+        return ethernet_frame(
+            ptp_payload(
+                PDELAY_RESP,
+                clock_identity=clock,
+                domain=domain,
+                sequence_id=seq,
+                port_number=port,
+                flags=flags,
+                correction_raw=correction_raw,
+                requesting_clock_identity=requester,
+                requesting_port_number=requester_port,
+                origin_timestamp_ns=receipt_ns,
+            )
+        ), ts
+
+    def _follow_up(self, seq, ts, *, domain=0, clock=OTHER, port=2,
+                   requester=MASTER, requester_port=1,
+                   origin_ns=5_000_100_000):
+        return ethernet_frame(
+            ptp_payload(
+                PDELAY_RESP_FOLLOW_UP,
+                clock_identity=clock,
+                domain=domain,
+                sequence_id=seq,
+                port_number=port,
+                requesting_clock_identity=requester,
+                requesting_port_number=requester_port,
+                origin_timestamp_ns=origin_ns,
+            )
+        ), ts
+
+    def test_two_step_exchange_estimates_delay(self):
+        stats = PtpStats()
+        for frame, ts in (
+            self._req(0, 1.0),
+            self._resp(0, 1.001),
+            self._follow_up(0, 1.0011),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(2.0)
+
+        measurements = stats.pdelay_measurements
+        self.assertEqual(len(measurements), 1)
+        m = measurements[0]
+        self.assertEqual(m.sequence_id, 0)
+        self.assertEqual(m.requester_clock_identity, MASTER)
+        self.assertEqual(m.responder_clock_identity, OTHER)
+        self.assertTrue(m.two_step)
+        # (t4-t1)=1 ms, turnaround (t3-t2)=0.1 ms -> 0.45 ms
+        self.assertAlmostEqual(m.propagation_delay_ns, 450_000.0, places=1)
+        self.assertIsNone(m.neighbor_rate_ratio)
+
+    def test_rate_ratio_between_consecutive_exchanges(self):
+        stats = PtpStats()
+        for frame, ts in (
+            self._req(0, 1.0),
+            self._resp(0, 1.001, receipt_ns=5_000_000_000),
+            self._follow_up(0, 1.0011, origin_ns=5_000_100_000),
+            self._req(1, 2.0),
+            self._resp(1, 2.001, receipt_ns=6_000_002_000),
+            self._follow_up(1, 2.0011, origin_ns=6_000_102_000),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(3.0)
+
+        measurements = stats.pdelay_measurements
+        self.assertEqual(len(measurements), 2)
+        self.assertIsNone(measurements[0].neighbor_rate_ratio)
+        self.assertAlmostEqual(
+            measurements[1].neighbor_rate_ratio, 1.000002, places=9
+        )
+        # Measured values are available on the stats object.
+        self.assertEqual(len(stats.pdelay_measurements_for(MASTER)), 2)
+        self.assertEqual(stats.pdelay_measurements_for(OTHER), [])
+
+    def test_one_step_uses_correction_field(self):
+        stats = PtpStats()
+        correction_ns = 100_000
+        for frame, ts in (
+            self._req(0, 1.0),
+            self._resp(
+                0,
+                1.001,
+                two_step=False,
+                correction_raw=correction_ns * 65536,
+            ),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(2.0)
+
+        measurements = stats.pdelay_measurements
+        self.assertEqual(len(measurements), 1)
+        self.assertFalse(measurements[0].two_step)
+        self.assertAlmostEqual(
+            measurements[0].propagation_delay_ns, 450_000.0, places=1
+        )
+
+    def test_two_step_without_follow_up_is_not_measured(self):
+        stats = PtpStats()
+        for frame, ts in (self._req(0, 1.0), self._resp(0, 1.001)):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(2.0)
+        self.assertEqual(stats.pdelay_measurements, [])
+
+    def test_measurements_isolated_per_domain(self):
+        stats = PtpStats()
+        for domain in (0, 1):
+            for frame, ts in (
+                self._req(0, 1.0 + domain * 10, domain=domain),
+                self._resp(0, 1.001 + domain * 10, domain=domain, port=2),
+                self._follow_up(
+                    0, 1.0011 + domain * 10, domain=domain, port=2
+                ),
+            ):
+                stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(20.0)
+
+        measurements = stats.pdelay_measurements
+        self.assertEqual(len(measurements), 2)
+        self.assertEqual(
+            sorted(m.domain for m in measurements), [0, 1]
+        )
+        self.assertAlmostEqual(
+            measurements[0].propagation_delay_ns, 450_000.0, places=1
+        )
+        self.assertAlmostEqual(
+            measurements[1].propagation_delay_ns, 450_000.0, places=1
+        )
+
+    def test_measurement_callback_fires_per_exchange(self):
+        seen = []
+        stats = PtpStats(on_pdelay_measurement=seen.append)
+        for frame, ts in (
+            self._req(0, 1.0),
+            self._resp(0, 1.001),
+            self._follow_up(0, 1.0011),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].sequence_id, 0)
 
 
 class TimingTests(unittest.TestCase):

@@ -1,0 +1,145 @@
+"""Announce message validation (per domain/clock/port)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+from ..config import AnalysisConfig
+from ..model import ANNOUNCE, PtpMessage, TimingError, format_clock_identity
+
+
+@dataclass
+class AnnounceState:
+    count: int = 0
+    last_log_interval: Optional[int] = None
+    last_timestamp: Optional[float] = None
+    interval_checks: int = 0
+    last_gm_identity: Optional[bytes] = None
+    last_steps_removed: Optional[int] = None
+    last_time_source: Optional[int] = None
+    timing_errors: List[TimingError] = field(default_factory=list)
+    protocol_errors: List[str] = field(default_factory=list)
+
+
+class AnnounceAnalyzer:
+    """Checks Announce interval/consistency.
+
+    - Validates observed interval against logMessageInterval (log2 seconds).
+    - Flags logMessageInterval/body field changes on same (domain,clock,port).
+    - Cross-checks Announce version/domain/header consistency is handled by
+      HeaderAnalyzer; this analyzer focuses on Announce-specific fields.
+    """
+
+    def __init__(self, config: AnalysisConfig) -> None:
+        self.config = config
+        self.states: Dict[Tuple[int, bytes, int], AnnounceState] = {}
+
+    def observe(self, message: PtpMessage, timestamp: float) -> None:
+        if message.message_type != ANNOUNCE:
+            return
+        key = (message.domain, message.clock_identity, message.port_number)
+        state = self.states.setdefault(key, AnnounceState())
+        state.count += 1
+
+        # Cross-check against scope/common fields.
+        if message.version != 2:
+            state.protocol_errors.append(
+                f"Announce versionPTP {message.version} != 2 on port "
+                f"{message.port_number}"
+            )
+        if message.message_length < 64:
+            state.protocol_errors.append(
+                f"Announce messageLength {message.message_length} < 64 on port "
+                f"{message.port_number}"
+            )
+
+        if state.last_log_interval is None:
+            state.last_log_interval = message.log_message_interval
+        elif message.log_message_interval != state.last_log_interval:
+            state.protocol_errors.append(
+                f"Announce logMessageInterval changed from {state.last_log_interval} "
+                f"to {message.log_message_interval} on port {message.port_number}"
+            )
+            state.last_log_interval = message.log_message_interval
+
+        # Announce-specific body consistency (when parsed).
+        gm = message.announce_grandmaster_identity
+        if gm is not None:
+            if state.last_gm_identity is None:
+                state.last_gm_identity = gm
+            elif gm != state.last_gm_identity:
+                state.protocol_errors.append(
+                    "Announce grandmasterIdentity changed from "
+                    f"{format_clock_identity(state.last_gm_identity)} to "
+                    f"{format_clock_identity(gm)} on port {message.port_number}"
+                )
+                state.last_gm_identity = gm
+        if message.announce_steps_removed is not None:
+            if state.last_steps_removed is None:
+                state.last_steps_removed = message.announce_steps_removed
+            elif message.announce_steps_removed != state.last_steps_removed:
+                state.protocol_errors.append(
+                    "Announce stepsRemoved changed from "
+                    f"{state.last_steps_removed} to {message.announce_steps_removed} "
+                    f"on port {message.port_number}"
+                )
+                state.last_steps_removed = message.announce_steps_removed
+        if message.announce_time_source is not None:
+            if state.last_time_source is None:
+                state.last_time_source = message.announce_time_source
+            elif message.announce_time_source != state.last_time_source:
+                state.protocol_errors.append(
+                    "Announce timeSource changed from "
+                    f"0x{state.last_time_source:02x} to "
+                    f"0x{message.announce_time_source:02x} "
+                    f"on port {message.port_number}"
+                )
+                state.last_time_source = message.announce_time_source
+
+        expected = self._expected_interval(message.log_message_interval)
+        if state.last_timestamp is not None:
+            state.interval_checks += 1
+            actual = timestamp - state.last_timestamp
+            lower = expected * (1.0 - self.config.tolerance)
+            upper = expected * (1.0 + self.config.tolerance)
+            if actual < lower or actual > upper:
+                state.timing_errors.append(
+                    TimingError(
+                        kind="announce_interval",
+                        message_type=ANNOUNCE,
+                        timestamp=timestamp,
+                        expected=expected,
+                        actual=actual,
+                        tolerance=self.config.tolerance,
+                        source_clock_identity=message.clock_identity,
+                        source_port_number=message.port_number,
+                    )
+                )
+        state.last_timestamp = timestamp
+
+    def _expected_interval(self, log_message_interval: int) -> float:
+        # logMessageInterval is log2(seconds) for PTP; clamp to sane range.
+        if -6 <= log_message_interval <= 6:
+            return float(2 ** log_message_interval)
+        # fallback common announce interval
+        return 1.0
+
+    def finalize(self, now: float) -> None:
+        return
+
+    @property
+    def count(self) -> int:
+        return sum(s.count for s in self.states.values())
+
+    @property
+    def interval_count(self) -> int:
+        return sum(s.interval_checks for s in self.states.values())
+
+    @property
+    def timing_error_count(self) -> int:
+        return sum(len(s.timing_errors) for s in self.states.values())
+
+    @property
+    def protocol_error_count(self) -> int:
+        return sum(len(s.protocol_errors) for s in self.states.values())

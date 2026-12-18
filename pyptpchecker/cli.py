@@ -10,6 +10,7 @@ import time
 from typing import List, Optional, Sequence, Set, Tuple
 
 from . import __version__
+from .config import AnalysisConfig
 from .pcap import (
     Capture,
     EndOfCapture,
@@ -18,7 +19,14 @@ from .pcap import (
     list_interfaces,
 )
 from .ptp import PtpStats, default_ptp_filter
-from .render import Palette, dumps, format_summary, format_table, stats_as_dict
+from .render import (
+    Palette,
+    dumps,
+    format_pdelay_measurement,
+    format_summary,
+    format_table,
+    stats_as_dict,
+)
 
 PROGRAM = "pyptpchecker"
 
@@ -219,6 +227,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with status 1 if any check fails",
     )
     parser.add_argument(
+        "--show-pdelay",
+        action="store_true",
+        help=(
+            "print the estimated propagation delay and rate ratio for each "
+            "completed Pdelay_Req/Pdelay_Resp/Pdelay_Resp_Follow_Up exchange"
+        ),
+    )
+    parser.add_argument(
         "-j",
         "--json",
         action="store_true",
@@ -310,6 +326,14 @@ def _render_screen(
         lines.append("")
 
     lines.append(format_table(stats, palette))
+
+    if args.show_pdelay:
+        recent = stats.pdelay_measurements[-10:]
+        if recent:
+            lines.append("")
+            lines.append(palette.bold("Recent Pdelay measurements"))
+            for measurement in recent:
+                lines.append(format_pdelay_measurement(measurement, palette))
 
     if not args.quiet:
         lines.append("")
@@ -453,13 +477,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             domains.update(values)
 
     palette = Palette(_color_enabled(args))
-    stats = PtpStats(
+    config = AnalysisConfig(
         domains=domains,
         sync_interval=args.sync_interval,
         pdelay_interval=args.pdelay_interval,
         follow_up_timeout=args.follow_up_timeout / 1000.0,
         tolerance=args.tolerance / 100.0,
+        strict=args.strict,
     )
+    stats = PtpStats(config=config)
     capture: Optional[Capture] = None
 
     try:
@@ -472,6 +498,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 promisc=not args.no_promisc,
                 timeout_ms=args.timeout,
             )
+
+        # Print each completed Pdelay exchange as it is analyzed, unless the
+        # live view redraws the screen (that view lists recent exchanges
+        # itself) or JSON output must stay machine readable.
+        if (
+            args.show_pdelay
+            and not args.json
+            and not _interactive(args, capture)
+        ):
+            def _report_measurement(measurement) -> None:
+                print(format_pdelay_measurement(measurement, palette))
+
+            stats.pdelay_analyzer.on_measurement = _report_measurement
 
         if args.filter:
             capture.set_filter(args.filter)
