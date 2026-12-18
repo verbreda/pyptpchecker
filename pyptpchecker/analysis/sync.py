@@ -154,16 +154,16 @@ class SyncAnalyzer:
         if message_type != FOLLOW_UP:
             return
 
-        state = self.states.get((message.domain, message.clock_identity))
-        if state is None:
+        follow_state = self.states.get((message.domain, message.clock_identity))
+        if follow_state is None:
             self.unmatched_followups += 1
             return
 
-        self._check_follow_up_origin(state, message, timestamp)
-        state.followups += 1
-        pending = state.pending_by_port.get(message.port_number)
-        if not pending:
-            state.errors.append(
+        self._check_follow_up_origin(follow_state, message, timestamp)
+        follow_state.followups += 1
+        follow_pending = follow_state.pending_by_port.get(message.port_number)
+        if not follow_pending:
+            follow_state.errors.append(
                 SequenceError(
                     kind="sync_follow_up",
                     message_type=message_type,
@@ -177,22 +177,26 @@ class SyncAnalyzer:
             return
 
         matched = next(
-            (e for e in reversed(pending) if e.sequence == message.sequence_id),
+            (
+                e
+                for e in reversed(follow_pending)
+                if e.sequence == message.sequence_id
+            ),
             None,
         )
         if matched is not None:
             duplicate = matched.followup_seen
             matched.followup_seen = True
             if matched.two_step:
-                state.two_step_followups += 1
+                follow_state.two_step_followups += 1
                 if not duplicate:
-                    self._measure_offset(message, matched, state)
+                    self._measure_offset(message, matched, follow_state)
                 latency = timestamp - matched.timestamp
                 if not matched.timeout_reported and (
                     latency < 0
                     or latency > self.config.follow_up_timeout + FOLLOW_UP_EPSILON
                 ):
-                    state.timing_errors.append(
+                    follow_state.timing_errors.append(
                         TimingError(
                             kind="sync_follow_up",
                             message_type=SYNC,
@@ -205,7 +209,7 @@ class SyncAnalyzer:
                         )
                     )
             else:
-                state.protocol_errors.append(
+                follow_state.protocol_errors.append(
                     ProtocolError(
                         kind="unexpected_follow_up",
                         message_type=FOLLOW_UP,
@@ -221,15 +225,15 @@ class SyncAnalyzer:
                 )
             return
 
-        expected = next(
-            (e.sequence for e in pending if not e.followup_seen),
-            pending[0].sequence if pending else None,
+        expected_sequence: Optional[int] = next(
+            (e.sequence for e in follow_pending if not e.followup_seen),
+            follow_pending[0].sequence if follow_pending else None,
         )
-        state.errors.append(
+        follow_state.errors.append(
             SequenceError(
                 kind="sync_follow_up",
                 message_type=message_type,
-                expected=expected,
+                expected=expected_sequence,
                 actual=message.sequence_id,
                 timestamp=timestamp,
                 source_clock_identity=message.clock_identity,

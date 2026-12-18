@@ -1,5 +1,10 @@
 # pyptpchecker
 
+[![CI](https://github.com/verbreda/pyptpchecker/actions/workflows/ci.yml/badge.svg)](https://github.com/verbreda/pyptpchecker/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/pyptpchecker.svg)](https://pypi.org/project/pyptpchecker/)
+[![Python versions](https://img.shields.io/pypi/pyversions/pyptpchecker.svg)](https://pypi.org/project/pyptpchecker/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 `pyptpchecker` is a small Python command-line tool that inspects **layer-2
 PTP** traffic using **libpcap**. It reads a capture file or captures live on
 an interface, parses every gPTP / IEEE 1588-2008 message, and prints each
@@ -7,6 +12,10 @@ an interface, parses every gPTP / IEEE 1588-2008 message, and prints each
 number for every PTP message type.  Sync/Follow_Up and Pdelay
 request/response sequences, two-step follow-up timing and transmission
 intervals are validated as well.
+
+**Documentation:** [Wiki](https://github.com/verbreda/pyptpchecker/wiki) ·
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
+[Releasing](RELEASING.md) · [Security](SECURITY.md)
 
 ```
 Clock identity: 00:1b:21:ff:fe:aa:bb:cc
@@ -93,12 +102,18 @@ does not.
 
 ## Installation
 
-From this directory:
+From PyPI:
+
+```sh
+python3 -m pip install pyptpchecker
+```
+
+From a checkout:
 
 ```sh
 python3 -m pip install .
 # or, for development:
-python3 -m pip install -e .
+python3 -m pip install -e ".[dev]"
 ```
 
 This installs the `pyptpchecker` command. You can also run it without
@@ -719,10 +734,14 @@ clock identity:
 
 ## Development
 
-Run the test suite (standard library `unittest`, no extra dependencies):
+Install the development extras, then run the same checks as CI:
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -m pip install -e ".[dev]"
+python3 -m unittest discover -s tests -t .
+ruff check pyptpchecker tests tools
+python3 -m pyflakes pyptpchecker tests tools
+mypy pyptpchecker
 ```
 
 Regenerate the sample capture:
@@ -735,11 +754,27 @@ The code is organised as:
 
 | File | Purpose |
 | --- | --- |
-| `pyptpchecker/pcap.py` | ctypes binding for libpcap |
-| `pyptpchecker/ptp.py` | L2/VLAN parsing, PTP header parsing, statistics |
-| `pyptpchecker/render.py` | terminal table and JSON rendering |
+| `pyptpchecker/pcap.py` | ctypes libpcap binding, live/savefile capture, timestamp source selection |
+| `pyptpchecker/parse.py` | Ethernet/VLAN/SLL/SLL2 and PTP header/body parsing |
+| `pyptpchecker/model.py` | message model, constants, error types, length rules |
+| `pyptpchecker/config.py` | `AnalysisConfig` (intervals, tolerance, correction limit, domains) |
+| `pyptpchecker/analysis/` | header, sync, pdelay, announce and message-sanity analyzers |
+| `pyptpchecker/ptp.py` | `PtpStats` facade wiring analyzers and aggregate properties |
+| `pyptpchecker/results.py` | grouped `CheckResult`/`Report` model for the verdict |
+| `pyptpchecker/render.py` | terminal table, results checklist, diagnostics and JSON |
 | `pyptpchecker/cli.py` | argument parsing, live/offline capture loops |
-| `tests/` | parser, pcap, filter and CLI tests |
+| `tests/` | parser, pcap, filter, analyzer, CLI and JSON tests |
+| `wiki/` | source pages for the GitHub wiki (`tools/publish_wiki.sh`) |
+
+## CI and releases
+
+GitHub Actions runs the test matrix on Python 3.9-3.13 plus ruff, pyflakes,
+mypy and a distribution build (`.github/workflows/ci.yml`).  Pushing a tag
+`vX.Y.Z` builds the sdist/wheel, publishes to PyPI with trusted publishing and
+creates a GitHub release (`.github/workflows/release.yml`).  See
+[RELEASING.md](RELEASING.md) for the one-time PyPI and environment setup and
+the release checklist.  Wiki pages are edited in `wiki/` and published with
+`tools/publish_wiki.sh`.
 
 ## License
 

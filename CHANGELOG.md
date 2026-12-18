@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[semantic versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- End-of-run results checklist (default) with `PASS` / `FAIL` / `SKIP` rows
+  grouped by criterion, a verdict and failed-check summary, and a
+  machine-readable `results` block in JSON.
+- `--debug` diagnostics: all errors (no truncation), per-scope counters and
+  raw timestamp components for every Pdelay exchange and Sync offset.
+- Announce validation: RX/TX counts, interval from `logMessageInterval`,
+  version/message-length checks, and grandmaster/stepsRemoved/timeSource
+  stability per `(domain, clockIdentity, port)`.
+- Pdelay per-exchange propagation-delay and neighbor-rate-ratio estimates,
+  printed at runtime with `--show-pdelay`, shown in the table and JSON, and
+  included in pulse-free diagnostics.
+- Sync/Follow_Up slave-master offset estimates, printed at runtime with
+  `--show-offset`, path-delay corrected when a Pdelay measurement is
+  available.
+- Strict IEEE 1588 messageLength validation per message type (fixed lengths
+  and TLV-bearing minimums) and `correctionField` sanity limits
+  (`--max-correction`).
+- Backwards-timestamp detection (`*_negative` errors) that no longer confuses
+  a small negative delta with a 48-bit timestamp wrap; Pdelay body ordering
+  (`pdelay_origin_before_receipt`) is checked too.
+- Live capture requests NIC/adapter timestamps and nanosecond precision via
+  `pcap_create()`/`pcap_activate()`, with `--tstamp-type` control and
+  automatic fallback to hi-res host timestamps.
+- GitHub Actions CI (tests on Python 3.9-3.13, lint, type checks, build) and a
+  tag-driven release workflow that publishes wheels/sdists to PyPI through
+  trusted publishing and creates a GitHub release.
+- Repository documentation: CHANGELOG, CONTRIBUTING, RELEASING, SECURITY and
+  a GitHub wiki with usage, validation, measurements, JSON and troubleshooting
+  guides.
+
+### Changed
+
+- The one-line capture summary is replaced by the results checklist by default;
+  use `--no-results` (or `--quiet`) for the old summary behaviour.
+- Announce `messageLength < 64` is now reported by the central message
+  structure check instead of the Announce analyzer.
+
+### Fixed
+
+- Integer-nanosecond capture timestamps avoid ~238 ns float rounding at
+  epoch-scale seconds, making sub-microsecond delay/offset estimates possible.
+- Duplicate Follow_Ups for the same Sync sequence no longer emit a second
+  offset estimate, and backwards Pdelay timestamps no longer emit bogus delay
+  values.
+
+## [0.1.0] - 2026-12-16
+
+### Added
+
+- Initial release: libpcap-based layer-2 PTPv2/gPTP inspection with per-clock
+  TX/RX counters, sequence checks, two-step follow-up timing, interval checks,
+  header-field consistency, domain filtering, JSON output, strict mode and
+  sample captures.
+
+[Unreleased]: https://github.com/verbreda/pyptpchecker/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/verbreda/pyptpchecker/releases/tag/v0.1.0

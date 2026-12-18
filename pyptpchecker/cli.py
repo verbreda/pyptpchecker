@@ -8,7 +8,7 @@ import re
 import sys
 import time
 import traceback
-from typing import List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import __version__
 from .config import AnalysisConfig
@@ -414,8 +414,10 @@ def _render_screen(
         if recent:
             lines.append("")
             lines.append(palette.bold("Recent Pdelay measurements"))
-            for measurement in recent:
-                lines.append(format_pdelay_measurement(measurement, palette))
+            for pdelay_measurement in recent:
+                lines.append(
+                    format_pdelay_measurement(pdelay_measurement, palette)
+                )
 
     show_results = args.debug or (args.results and not args.quiet)
     if show_results and (final or not _interactive(args, capture)):
@@ -525,22 +527,27 @@ def _print_error(message: str, *, live: bool) -> None:
 
 
 def _source_dict(capture: Capture, args: argparse.Namespace) -> dict:
+    info: Dict[str, Any] = {}
     if capture.offline:
         kind = "file"
-        info = {"path": capture.source}
+        info["path"] = capture.source
     else:
         kind = "live"
-        info = {
-            "interface": capture.source,
-            "promiscuous": not args.no_promisc,
-            "timestamp_type": getattr(capture, "tstamp_type_name", None),
-            "timestamp_precision": getattr(
-                capture, "tstamp_precision_name", None
-            ),
-            "timestamp_fallback": getattr(
-                capture, "tstamp_fallback", False
-            ),
-        }
+        info.update(
+            {
+                "interface": capture.source,
+                "promiscuous": not args.no_promisc,
+                "timestamp_type": getattr(
+                    capture, "tstamp_type_name", None
+                ),
+                "timestamp_precision": getattr(
+                    capture, "tstamp_precision_name", None
+                ),
+                "timestamp_fallback": getattr(
+                    capture, "tstamp_fallback", False
+                ),
+            }
+        )
     info.update(
         {
             "kind": kind,

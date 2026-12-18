@@ -19,11 +19,45 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: System :: Networking :: Monitoring",
 ]
 
 [project.scripts]
 pyptpchecker = "pyptpchecker.cli:main"
 
+[project.optional-dependencies]
+dev = [
+    "build>=1.2",
+    "mypy>=1.10",
+    "pyflakes>=3.2",
+    "ruff>=0.6",
+    "twine>=5",
+]
+
+[project.urls]
+Homepage = "https://github.com/verbreda/pyptpchecker"
+Documentation = "https://github.com/verbreda/pyptpchecker/wiki"
+Repository = "https://github.com/verbreda/pyptpchecker"
+Issues = "https://github.com/verbreda/pyptpchecker/issues"
+Changelog = "https://github.com/verbreda/pyptpchecker/blob/main/CHANGELOG.md"
+
 [tool.setuptools]
 packages = ["pyptpchecker"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.mypy]
+files = ["pyptpchecker"]
+check_untyped_defs = true
+no_implicit_optional = true
+warn_unused_ignores = true

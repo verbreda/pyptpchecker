@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import __version__
+from .analysis import PdelayMeasurement, SyncOffsetMeasurement
 from .model import (
     ProtocolError,
     SequenceError,
@@ -271,21 +272,21 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                     f"{sync_state.two_step_syncs} two-step Sync, "
                     f"{sync_state.two_step_followups} Follow_Up"
                 )
-            details = ", ".join(parts)
+            timing_details = ", ".join(parts)
             if sync_wire_errors:
                 lines.append(
                     pal.red(
                         f"  Sync timing: FAILED "
                         f"({_counted(len(sync_wire_errors), 'error')}"
-                        f"{'; ' + details if details else ''})"
+                        f"{'; ' + timing_details if timing_details else ''})"
                     )
                 )
                 lines.extend(
                     _timing_error_lines(sync_wire_errors, pal)
                 )
-            elif details:
+            elif timing_details:
                 lines.append(
-                    pal.green(f"  Sync timing: OK ({details})")
+                    pal.green(f"  Sync timing: OK ({timing_details})")
                 )
 
             if (
@@ -392,13 +393,13 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                     f"{pdelay_two_step_responses} two-step Pdelay_Resp, "
                     f"{pdelay_two_step_followups} Follow_Up"
                 )
-            details = ", ".join(parts)
+            timing_details = ", ".join(parts)
             if pdelay_timing_errors:
                 lines.append(
                     pal.red(
                         f"  Pdelay timing: FAILED "
                         f"({_counted(len(pdelay_timing_errors), 'error')}"
-                        f"{'; ' + details if details else ''})"
+                        f"{'; ' + timing_details if timing_details else ''})"
                     )
                 )
                 lines.extend(
@@ -406,7 +407,7 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                 )
             else:
                 lines.append(
-                    pal.green(f"  Pdelay timing: OK ({details})")
+                    pal.green(f"  Pdelay timing: OK ({timing_details})")
                 )
 
         if pdelay_timestamps is not None:
@@ -942,7 +943,9 @@ def format_sync_offset(measurement, palette: Optional[Palette] = None) -> str:
     )
 
 
-def _sync_offset_stats(offsets: List[object]) -> Dict[str, Any]:
+def _sync_offset_stats(
+    offsets: Sequence[SyncOffsetMeasurement],
+) -> Dict[str, Any]:
     values = [m.offset_ns for m in offsets if m.offset_ns is not None]
     return {
         "count": len(offsets),
@@ -998,7 +1001,9 @@ def format_pdelay_measurement(
     )
 
 
-def _pdelay_measurement_stats(measurements: List[object]) -> Dict[str, Any]:
+def _pdelay_measurement_stats(
+    measurements: Sequence[PdelayMeasurement],
+) -> Dict[str, Any]:
     delays = [
         m.propagation_delay_ns
         for m in measurements

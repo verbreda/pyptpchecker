@@ -1,0 +1,6 @@
+include CHANGELOG.md CONTRIBUTING.md RELEASING.md SECURITY.md TODO.txt
+recursive-include tests *.py
+recursive-include samples *.pcap *.pcapng
+recursive-include tools *.py *.sh
+recursive-include wiki *.md
+recursive-include .github *.yml

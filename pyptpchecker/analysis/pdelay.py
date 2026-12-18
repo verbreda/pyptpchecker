@@ -194,16 +194,16 @@ class PdelayAnalyzer:
             self.unparsed += 1
             return
 
-        state = self.states.get((message.domain, requester))
-        if state is None:
+        requester_state = self.states.get((message.domain, requester))
+        if requester_state is None:
             if message_type == PDELAY_RESP:
                 self.unmatched_responses += 1
             else:
                 self.unmatched_followups += 1
             return
 
-        pending = state.pending_by_port.get(requester_port)
-        if not pending:
+        requester_pending = requester_state.pending_by_port.get(requester_port)
+        if not requester_pending:
             if message_type == PDELAY_RESP:
                 self.unmatched_responses += 1
             else:
@@ -211,28 +211,40 @@ class PdelayAnalyzer:
             return
 
         if message_type == PDELAY_RESP:
-            state.responses += 1
+            requester_state.responses += 1
             kind = "response"
         else:
-            state.followups += 1
+            requester_state.followups += 1
             kind = "follow_up"
 
         matched = next(
-            (e for e in reversed(pending) if e.sequence == message.sequence_id),
+            (
+                e
+                for e in reversed(requester_pending)
+                if e.sequence == message.sequence_id
+            ),
             None,
         )
         if matched is None:
             if message_type == PDELAY_RESP:
                 expected = next(
-                    (e.sequence for e in pending if not e.response_seen),
-                    pending[0].sequence,
+                    (
+                        e.sequence
+                        for e in requester_pending
+                        if not e.response_seen
+                    ),
+                    requester_pending[0].sequence,
                 )
             else:
                 expected = next(
-                    (e.sequence for e in pending if not e.followup_seen),
-                    pending[0].sequence,
+                    (
+                        e.sequence
+                        for e in requester_pending
+                        if not e.followup_seen
+                    ),
+                    requester_pending[0].sequence,
                 )
-            state.errors.append(
+            requester_state.errors.append(
                 SequenceError(
                     kind=kind,
                     message_type=message_type,
@@ -261,11 +273,15 @@ class PdelayAnalyzer:
             # responses wait for the follow-up that carries responseOrigin.
             if not message.two_step:
                 self._maybe_emit_measurement(
-                    message.domain, requester, requester_port, matched, state
+                    message.domain,
+                    requester,
+                    requester_port,
+                    matched,
+                    requester_state,
                 )
 
             if source == requester_key:
-                state.protocol_errors.append(
+                requester_state.protocol_errors.append(
                     ProtocolError(
                         kind="self_response",
                         message_type=PDELAY_RESP,
@@ -280,11 +296,11 @@ class PdelayAnalyzer:
                     )
                 )
 
-            expected_peer = state.peer_by_port.get(requester_port)
+            expected_peer = requester_state.peer_by_port.get(requester_port)
             if expected_peer is None:
-                state.peer_by_port[requester_port] = source
+                requester_state.peer_by_port[requester_port] = source
             elif source != expected_peer:
-                state.protocol_errors.append(
+                requester_state.protocol_errors.append(
                     ProtocolError(
                         kind="peer_mismatch",
                         message_type=PDELAY_RESP,
@@ -306,7 +322,11 @@ class PdelayAnalyzer:
         matched.response_origin_timestamp_ns = message.response_origin_timestamp_ns
         matched.followup_correction_ns = message.correction_field_ns
         self._maybe_emit_measurement(
-            message.domain, requester, requester_port, matched, state
+            message.domain,
+            requester,
+            requester_port,
+            matched,
+            requester_state,
         )
         if matched.response_seen:
             responder = (
@@ -314,7 +334,7 @@ class PdelayAnalyzer:
                 matched.responder_port_number,
             )
             if responder != source:
-                state.protocol_errors.append(
+                requester_state.protocol_errors.append(
                     ProtocolError(
                         kind="follow_up_source",
                         message_type=PDELAY_RESP_FOLLOW_UP,
@@ -329,7 +349,7 @@ class PdelayAnalyzer:
                     )
                 )
             if matched.response_two_step is False:
-                state.protocol_errors.append(
+                requester_state.protocol_errors.append(
                     ProtocolError(
                         kind="unexpected_follow_up",
                         message_type=PDELAY_RESP_FOLLOW_UP,
@@ -353,7 +373,7 @@ class PdelayAnalyzer:
                     > (self.config.follow_up_timeout + FOLLOW_UP_EPSILON)
                     * 1_000_000_000
                 ):
-                    state.protocol_errors.append(
+                    requester_state.protocol_errors.append(
                         ProtocolError(
                             kind="pdelay_timestamp_order",
                             message_type=PDELAY_RESP_FOLLOW_UP,
@@ -394,25 +414,33 @@ class PdelayAnalyzer:
         if message_type != PDELAY_RESP_FOLLOW_UP:
             return
 
-        state = self.two_step.get((message.domain, message.clock_identity))
-        if state is None:
+        two_step_state = self.two_step.get(
+            (message.domain, message.clock_identity)
+        )
+        if two_step_state is None:
             return
-        pending = state.pending_by_port.get(message.port_number)
-        if not pending:
+        two_step_pending = two_step_state.pending_by_port.get(
+            message.port_number
+        )
+        if not two_step_pending:
             return
         matched = next(
-            (e for e in reversed(pending) if e.sequence == message.sequence_id),
+            (
+                e
+                for e in reversed(two_step_pending)
+                if e.sequence == message.sequence_id
+            ),
             None,
         )
         if matched is None:
             return
-        state.followups += 1
+        two_step_state.followups += 1
         matched.followup_seen = True
         latency = timestamp - matched.timestamp
         if not matched.timeout_reported and (
             latency < 0 or latency > self.config.follow_up_timeout + FOLLOW_UP_EPSILON
         ):
-            state.errors.append(
+            two_step_state.errors.append(
                 TimingError(
                     kind="pdelay_follow_up",
                     message_type=PDELAY_RESP,

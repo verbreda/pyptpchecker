@@ -64,7 +64,8 @@ Memory / performance / quality
   pcap/pcapng readers.
 - Add benchmark captures and performance regression tests; multi-master and
   multi-domain correctness tests already exist.
-- Add release automation (CI for tests/lint/type checks, wheel publishing).
+- Add a wiki link checker (and optional CI auto-publish with a PAT) now that
+  the wiki sources live in wiki/ and are published by tools/publish_wiki.sh.
 
 Debug / diagnostics
 - --debug: optionally dump per-frame parse results and bounded ring statistics

@@ -1,0 +1,100 @@
+# Validation checks
+
+The tool validates **PTPv2 over Ethernet layer 2** (`EtherType 0x88F7`) using
+the **peer-delay** mechanism, including 802.1AS/gPTP. PTP over UDP and
+end-to-end `Delay_Req`/`Delay_Resp` validation are out of scope (those messages
+may still be displayed).
+
+Checks are evaluated per `(domain, clockIdentity, portNumber)` where relevant
+and aggregated per clock identity for display. Multiple master clocks and
+multiple domains can be present in one capture.
+
+## Header fields
+
+For every clock identity (and per domain record), the tool checks that all
+messages use consistent:
+
+- `majorSdoId` (802.1AS uses the transportSpecific nibble)
+- `versionPTP`
+- `minorVersionPtp`
+- `domainNumber`
+
+A clock that appears in several domains intentionally has a different
+`domainNumber`; that is reported as an inconsistency per clock unless you
+filter with `--domain`.
+
+## Sync / Follow_Up
+
+- Sync `sequenceId` increments by 1 (mod 65536).
+- Follow_Up matches the outstanding Sync's clock identity, port and sequence.
+- Sync interval is approximately `--sync-interval` (default 125 ms) within
+  `--tolerance`.
+- Two-step Sync (flag set) requires a Follow_Up from the same clock/port and
+  sequence within `--follow-up-timeout` (default 10 ms).
+- One-step Sync must not have a Follow_Up.
+- `preciseOriginTimestamp` in successive Follow_Ups advances by roughly the
+  Sync interval, accounting for one 48-bit timestamp wrap.
+- A Follow_Up whose timestamp moves backwards (not a legitimate wrap) is
+  reported as `sync_follow_up_origin_negative`.
+
+## Peer delay (Pdelay)
+
+- Pdelay_Req `sequenceId` increments by 1 per requester port.
+- Pdelay_Resp/Pdelay_Resp_Follow_Up use the full `requestingPortIdentity`
+  (clock identity and port) and the requester's outstanding sequence.
+- The first responder seen for a requester port becomes the expected peer;
+  responses from another clock/port are reported as a peer mismatch.
+- A follow-up must come from the same clock/port as its response.
+- A follow-up for a one-step Pdelay_Resp is reported as unexpected.
+- Pdelay_Req interval is approximately `--pdelay-interval` (default 1 s).
+- Two-step Pdelay_Resp requires its follow-up within the follow-up timeout.
+- `requestReceiptTimestamp` and `responseOriginTimestamp` advance by roughly
+  one Pdelay interval per exchange; backwards movement is reported
+  (`*_negative`), and `responseOriginTimestamp` preceding its
+  `requestReceiptTimestamp` is reported as `pdelay_origin_before_receipt`.
+
+## Announce
+
+- Announce interval is validated against `2^logMessageInterval` (with
+  tolerance), and `logMessageInterval` must not change on a port.
+- `versionPTP` must be 2.
+- `grandmasterIdentity`, `stepsRemoved` and `timeSource` must stay stable for
+  the same `(domain, clockIdentity, port)`.
+- RX/TX counts are reported per clock in the table and JSON.
+
+Announce header fields also participate in the per-clock header consistency
+check.
+
+## Message structure
+
+Every in-scope PTPv2 message is checked against IEEE 1588-2008 lengths:
+
+| Type | Length rule |
+| --- | --- |
+| Sync, Delay_Req, Follow_Up, Delay_Resp | 44 bytes (Follow_Up minimum 44, TLVs allowed) |
+| Pdelay_Req, Pdelay_Resp, Pdelay_Resp_Follow_Up | 54 bytes |
+| Announce | 64 bytes |
+| Signaling | minimum 44 bytes |
+| Management | minimum 48 bytes |
+
+`correctionField` is signed fixed-point nanoseconds; values with magnitude
+above `--max-correction` (default 1 s) are reported as `correction_range`
+violations.
+
+## Timestamp wraps and backwards deltas
+
+A negative timestamp difference is only treated as a 48-bit wrap when the
+previous timestamp is within an hour of the epoch end and the new one within an
+hour of the epoch start. Smaller negative deltas are reported as backwards
+jumps instead of an ~8.9-million-year interval.
+
+## Results statuses
+
+- **PASS** — the criterion ran and found no problems.
+- **FAIL** — at least one violation; details are listed under the check.
+- **SKIP** — no traffic exercised the criterion (for example peer delay in a
+  Sync-only capture).
+- **INFO** — measurements, never part of the verdict.
+
+`--strict` exits 1 when any check fails. `--debug` prints every error and the
+raw state behind each check.
