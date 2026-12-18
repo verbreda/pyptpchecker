@@ -170,6 +170,7 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
     --pdelay-interval S expected Pdelay_Req interval in seconds (default 1.0)
     --follow-up-timeout MS  two-step Follow_Up timeout (default 10 ms)
     --tolerance PCT     timing deviation tolerance (default 25%)
+    --max-correction S  correctionField sanity limit (default: 1.0 s)
     --strict            exit with status 1 if any check fails
     --results           end with a pass/fail checklist (default: on)
     --no-results        show the one-line capture summary instead
@@ -465,6 +466,34 @@ otherwise it is simply the offset between the capturing clock and the master
 Nanosecond pcap precision is preserved, so sub-microsecond offsets can be
 resolved when the capture provides them.
 
+## Message structure and correctionField
+
+Every in-scope PTPv2 message is checked against the IEEE 1588-2008 message
+lengths:
+
+- Fixed lengths: Sync/Delay_Req/Follow_Up/Delay_Resp/one-step variants 44
+  bytes, Pdelay_Req/Pdelay_Resp/Pdelay_Resp_Follow_Up 54 bytes, Announce 64
+  bytes.
+- Minimum lengths (optional TLVs allowed): Follow_Up 44 bytes, Signaling 44
+  bytes, Management 48 bytes.
+- Unknown/reserved message types are not length-checked.
+
+`correctionField` is interpreted as signed 64-bit fixed-point nanoseconds.
+Values whose magnitude exceeds `--max-correction` (default 1.0 s) are reported
+as `correction_range` violations, which catches uninitialised/overflowed
+correction fields. These checks are reported as the `Message structure` group
+in the results checklist and counted by `--strict`.
+
+Timestamp deltas also distinguish a real 48-bit timestamp wrap from a
+backwards jump: the wrap is only applied when the previous value is within an
+hour of the epoch end and the new value is within an hour of the epoch start.
+Smaller negative deltas are reported as `*_negative` errors (for
+`preciseOriginTimestamp`, `requestReceiptTimestamp` and
+`responseOriginTimestamp`), and a `responseOriginTimestamp` that precedes its
+`requestReceiptTimestamp` is reported as `pdelay_origin_before_receipt`.
+Backwards Pdelay timestamps suppress the corresponding delay estimate instead
+of emitting a bogus value.
+
 ## Per-port validation and protocol checks
 
 Sequence, interval, two-step and timestamp-progression checks are evaluated
@@ -507,10 +536,14 @@ the previous one-line summary (also suppressed by `--quiet`).
 A clean capture:
 
 ```
-Results: PASS (15 passed, 0 failed)
+Results: PASS (17 passed, 0 failed)
 
 Capture
   PASS  frame parsing              69 frames, 68 PTP messages, 2 clock identities (1 non-PTP)
+
+Message structure
+  PASS  lengths                    68 messages checked against IEEE 1588 lengths
+  PASS  correctionField            68 messages within +/-1 s
 
 Header fields
   PASS  consistency                2 clock identities consistent
@@ -542,8 +575,12 @@ Measurements (informational)
 A capture with problems:
 
 ```
-Results: FAIL (3 passed, 9 failed, 3 not applicable)
+Results: FAIL (5 passed, 9 failed, 3 not applicable)
 Failed: Header fields / consistency, Sync / Follow_Up / sequence, Sync / Follow_Up / interval, Sync / Follow_Up / two-step Follow_Up, Peer delay / sequence, Peer delay / interval, Peer delay / two-step Follow_Up, Announce / interval, Announce / fields and version
+
+Message structure
+  PASS  lengths                    9 messages checked against IEEE 1588 lengths
+  PASS  correctionField            9 messages within +/-1 s
 
 Header fields
   FAIL  consistency                1 inconsistency in 1 clock identity

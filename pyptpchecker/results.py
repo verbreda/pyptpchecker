@@ -122,6 +122,43 @@ def build_report(stats) -> ResultReport:
     )
     groups.append(capture)
 
+    # ---- message structure ---------------------------------------------
+    sanity_group = ResultGroup("Message structure")
+    sanity_states = list(stats.message_sanity.values())
+    sanity_messages = sum(state.messages for state in sanity_states)
+    length_errors = [
+        error for state in sanity_states for error in state.length_errors
+    ]
+    sanity_group.checks.append(
+        CheckResult(
+            name="lengths",
+            status=_status(sanity_messages, len(length_errors)),
+            detail=(
+                f"{_plural(sanity_messages, 'message')} checked "
+                f"against IEEE 1588 lengths"
+            ),
+            errors=_describe(length_errors),
+        )
+    )
+    correction_errors = [
+        error
+        for state in sanity_states
+        for error in state.correction_errors
+    ]
+    limit_seconds = stats.config.correction_limit_ns / 1_000_000_000.0
+    sanity_group.checks.append(
+        CheckResult(
+            name="correctionField",
+            status=_status(sanity_messages, len(correction_errors)),
+            detail=(
+                f"{_plural(sanity_messages, 'message')} within "
+                f"+/-{limit_seconds:g} s"
+            ),
+            errors=_describe(correction_errors),
+        )
+    )
+    groups.append(sanity_group)
+
     # ---- header fields --------------------------------------------------
     header = ResultGroup("Header fields")
     header_errors = [

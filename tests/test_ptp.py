@@ -1986,3 +1986,234 @@ class PerPortAndProtocolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MessageSanityTests(unittest.TestCase):
+    def _add(self, stats, message_type, sequence, timestamp, clock=MASTER, **kwargs):
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    message_type,
+                    clock_identity=clock,
+                    sequence_id=sequence,
+                    **kwargs,
+                )
+            ),
+            DLT_EN10MB,
+            timestamp,
+        )
+
+    def test_fixed_length_mismatch_reported(self):
+        stats = PtpStats()
+        # Sync declared (and captured) as 54 bytes instead of 44.
+        self._add(
+            stats,
+            0,
+            0,
+            1.0,
+            flags=0x0200,
+            body_length=20,
+            message_length=54,
+        )
+        self.assertEqual(stats.message_length_error_count, 1)
+        state = next(iter(stats.message_sanity.values()))
+        self.assertEqual(state.length_errors[0].kind, "message_length")
+        self.assertIn("54 != expected 44", state.length_errors[0].describe())
+
+    def test_follow_up_tlv_length_allowed(self):
+        stats = PtpStats()
+        self._add(
+            stats,
+            8,
+            0,
+            1.0,
+            body_length=42,
+            message_length=76,
+            origin_timestamp_ns=1_000_000_000,
+        )
+        self.assertEqual(stats.message_length_error_count, 0)
+
+    def test_announce_short_length_reported(self):
+        stats = PtpStats()
+        payload = bytearray(
+            ptp_payload(11, clock_identity=MASTER, sequence_id=0)
+        )
+        payload = bytearray(payload.ljust(60, b"\x00"))
+        payload[2:4] = (60).to_bytes(2, "big")
+        stats.add_frame(ethernet_frame(bytes(payload)), DLT_EN10MB, 1.0)
+        self.assertEqual(stats.message_length_error_count, 1)
+
+    def test_signaling_minimum_length(self):
+        stats = PtpStats()
+        self._add(stats, 12, 0, 1.0, body_length=6, message_length=40)
+        self.assertEqual(stats.message_length_error_count, 1)
+        stats2 = PtpStats()
+        self._add(stats2, 12, 0, 1.0, body_length=10, message_length=44)
+        self.assertEqual(stats2.message_length_error_count, 0)
+
+    def test_correction_field_limit(self):
+        stats = PtpStats()
+        self._add(
+            stats,
+            0,
+            0,
+            1.0,
+            correction_raw=2_000_000_000 * 65536,  # 2 s
+        )
+        self.assertEqual(stats.correction_error_count, 1)
+        error = next(iter(stats.message_sanity.values())).correction_errors[0]
+        self.assertEqual(error.kind, "correction_range")
+        self.assertIn("exceeds sanity limit", error.describe())
+
+    def test_correction_field_limit_is_configurable(self):
+        stats = PtpStats(correction_limit_ns=1_000.0)
+        self._add(
+            stats,
+            0,
+            0,
+            1.0,
+            correction_raw=2_000 * 65536,  # 2 us
+        )
+        self.assertEqual(stats.correction_error_count, 1)
+
+    def test_sanity_errors_count_as_check_failures(self):
+        stats = PtpStats()
+        self._add(
+            stats,
+            0,
+            0,
+            1.0,
+            body_length=20,
+            message_length=54,
+        )
+        self.assertFalse(stats.passed)
+        self.assertEqual(stats.total_check_errors, 1)
+
+
+class NegativeDeltaTests(unittest.TestCase):
+    def _add(self, stats, message_type, sequence, timestamp, **kwargs):
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    message_type,
+                    clock_identity=kwargs.pop("clock", MASTER),
+                    sequence_id=sequence,
+                    **kwargs,
+                )
+            ),
+            DLT_EN10MB,
+            timestamp,
+        )
+
+    def test_sync_origin_backwards_is_not_a_wrap(self):
+        stats = PtpStats()
+        self._add(stats, 0, 0, 1.0, flags=0x0200)
+        self._add(stats, 8, 0, 1.001, origin_timestamp_ns=5_000_000_000)
+        self._add(stats, 0, 1, 1.125, flags=0x0200)
+        self._add(stats, 8, 1, 1.126, origin_timestamp_ns=4_900_000_000)
+
+        errors = [
+            error
+            for state in stats.sync_by_domain.values()
+            for error in state.timing_errors
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].kind, "sync_follow_up_origin_negative")
+        self.assertAlmostEqual(errors[0].actual or 0.0, -0.1, places=9)
+        self.assertIn("not a 48-bit wrap", errors[0].describe())
+
+    def test_legitimate_wrap_still_accepted(self):
+        stats = PtpStats()
+        wrap = (1 << 48) * 1_000_000_000
+        self._add(stats, 0, 0, 1.0, flags=0x0200)
+        self._add(
+            stats,
+            8,
+            0,
+            1.001,
+            origin_timestamp_ns=wrap - 50_000_000,
+        )
+        self._add(stats, 0, 1, 1.125, flags=0x0200)
+        self._add(stats, 8, 1, 1.126, origin_timestamp_ns=75_000_000)
+        for state in stats.sync_by_domain.values():
+            self.assertEqual(state.timing_errors, [])
+
+    def test_pdelay_request_receipt_backwards(self):
+        stats = PtpStats()
+        self._add(stats, 2, 0, 1.0, clock=OTHER)
+        self._add(
+            stats,
+            3,
+            0,
+            1.001,
+            clock=MASTER,
+            port_number=2,
+            flags=0x0200,
+            requesting_clock_identity=OTHER,
+            requesting_port_number=1,
+            origin_timestamp_ns=5_000_000_000,
+        )
+        self._add(stats, 2, 1, 2.0, clock=OTHER)
+        self._add(
+            stats,
+            3,
+            1,
+            2.001,
+            clock=MASTER,
+            port_number=2,
+            flags=0x0200,
+            requesting_clock_identity=OTHER,
+            requesting_port_number=1,
+            origin_timestamp_ns=4_800_000_000,
+        )
+        errors = [
+            error
+            for state in stats.pdelay_analyzer.timestamps.values()
+            for error in state.errors
+        ]
+        self.assertTrue(
+            any(
+                error.kind == "pdelay_request_receipt_negative"
+                for error in errors
+            )
+        )
+
+    def test_pdelay_origin_before_receipt(self):
+        stats = PtpStats()
+        self._add(stats, 2, 0, 1.0, clock=OTHER)
+        self._add(
+            stats,
+            3,
+            0,
+            1.001,
+            clock=MASTER,
+            port_number=2,
+            flags=0x0200,
+            requesting_clock_identity=OTHER,
+            requesting_port_number=1,
+            origin_timestamp_ns=5_000_000_000,
+        )
+        self._add(
+            stats,
+            10,
+            0,
+            1.002,
+            clock=MASTER,
+            port_number=2,
+            requesting_clock_identity=OTHER,
+            requesting_port_number=1,
+            origin_timestamp_ns=4_900_000_000,
+        )
+        errors = [
+            error
+            for state in stats.pdelay_analyzer.timestamps.values()
+            for error in state.errors
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].kind, "pdelay_origin_before_receipt")
+        self.assertIn("precedes requestReceiptTimestamp", errors[0].describe())
+        # No bogus propagation-delay value is emitted from backwards timestamps.
+        measurements = stats.pdelay_measurements
+        self.assertTrue(
+            all(m.propagation_delay_ns is None for m in measurements)
+        )

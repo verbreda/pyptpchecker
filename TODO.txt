@@ -20,10 +20,8 @@ Analysis architecture
   model; render.py still formats the per-clock table and JSON separately.
 
 Validation / correctness
-- Validate messageLength/body length per message type more strictly (partial
-  checks exist for Announce and Pdelay bodies).
-- Add correctionField sanity and negative-delta checks on top of the existing
-  48-bit timestamp wrap handling.
+- Validate TLV chains inside Follow_Up/Signaling/Management messages (message
+  length minimums are enforced, but individual TLVs are not parsed yet).
 - Add a configurable peer-mismatch policy (fail vs warn) for redundant Pdelay
   paths.
 - Distinguish observed RX from inferred RX, optionally using a configured

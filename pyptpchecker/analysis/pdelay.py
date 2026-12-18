@@ -103,6 +103,9 @@ class PdelayTimestampState:
     request_receipt_checks: int = 0
     response_origin_checks: int = 0
     last_request_receipt_by_port: Dict[int, int] = field(default_factory=dict)
+    last_request_receipt_sequence_by_port: Dict[int, int] = field(
+        default_factory=dict
+    )
     last_response_origin_by_port: Dict[int, int] = field(default_factory=dict)
     errors: List[TimingError] = field(default_factory=list)
 
@@ -529,11 +532,16 @@ class PdelayAnalyzer:
 
         if t2 is not None and t3 is not None:
             turnaround_ns = t3 - t2
-            propagation_delay_ns = (
-                (t4_capture_ns - t1_capture_ns)
-                - turnaround_ns * ratio
-                - corr_ns
-            ) / 2.0
+            if turnaround_ns < 0 or t4_capture_ns < t1_capture_ns:
+                # Backwards timestamps were already reported by the sanity /
+                # timestamp progression checks; do not emit a bogus delay.
+                propagation_delay_ns = None
+            else:
+                propagation_delay_ns = (
+                    (t4_capture_ns - t1_capture_ns)
+                    - turnaround_ns * ratio
+                    - corr_ns
+                ) / 2.0
         elif t2 is not None and not matched.response_two_step:
             # One-step: correctionField carries the responder turnaround time.
             one_step_turnaround_ns = matched.response_correction_ns
@@ -586,18 +594,44 @@ class PdelayAnalyzer:
         if message_type == PDELAY_RESP:
             previous = state.last_request_receipt_by_port.get(message.port_number)
             state.last_request_receipt_by_port[message.port_number] = value
+            state.last_request_receipt_sequence_by_port[
+                message.port_number
+            ] = message.sequence_id
         else:
             previous = state.last_response_origin_by_port.get(message.port_number)
             state.last_response_origin_by_port[message.port_number] = value
+            self._check_origin_after_receipt(
+                state, message, value, timestamp
+            )
         if previous is None:
             return
 
         if message_type == PDELAY_RESP:
             state.request_receipt_checks += 1
+            kind_negative = "pdelay_request_receipt_negative"
         else:
             state.response_origin_checks += 1
+            kind_negative = "pdelay_response_origin_negative"
 
-        actual = timestamp_delta_ns(value, previous) / 1_000_000_000.0
+        delta_ns = timestamp_delta_ns(value, previous)
+        if delta_ns < 0:
+            # Backwards jump, not a 48-bit wrap.
+            state.errors.append(
+                TimingError(
+                    kind=kind_negative,
+                    message_type=message_type,
+                    timestamp=timestamp,
+                    expected=self.config.pdelay_interval,
+                    actual=delta_ns / 1_000_000_000.0,
+                    tolerance=self.config.tolerance,
+                    sequence_id=message.sequence_id,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+            return
+
+        actual = delta_ns / 1_000_000_000.0
         lower = self.config.pdelay_interval * (1.0 - self.config.tolerance)
         upper = self.config.pdelay_interval * (1.0 + self.config.tolerance)
         if actual < lower or actual > upper:
@@ -608,6 +642,37 @@ class PdelayAnalyzer:
                     timestamp=timestamp,
                     expected=self.config.pdelay_interval,
                     actual=actual,
+                    tolerance=self.config.tolerance,
+                    sequence_id=message.sequence_id,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+
+    def _check_origin_after_receipt(
+        self,
+        state: PdelayTimestampState,
+        message: PtpMessage,
+        origin_ns: int,
+        timestamp: float,
+    ) -> None:
+        """responseOriginTimestamp must not precede its requestReceiptTimestamp."""
+
+        port = message.port_number
+        if state.last_request_receipt_sequence_by_port.get(port) != message.sequence_id:
+            return
+        receipt_ns = state.last_request_receipt_by_port.get(port)
+        if receipt_ns is None:
+            return
+        delta_ns = timestamp_delta_ns(origin_ns, receipt_ns)
+        if delta_ns < 0:
+            state.errors.append(
+                TimingError(
+                    kind="pdelay_origin_before_receipt",
+                    message_type=message.message_type,
+                    timestamp=timestamp,
+                    expected=0.0,
+                    actual=delta_ns / 1_000_000_000.0,
                     tolerance=self.config.tolerance,
                     sequence_id=message.sequence_id,
                     source_clock_identity=message.clock_identity,

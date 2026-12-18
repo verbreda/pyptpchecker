@@ -226,6 +226,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="allowed timing deviation as a percentage (default: 25)",
     )
     parser.add_argument(
+        "--max-correction",
+        metavar="SECONDS",
+        type=_positive_float,
+        default=1.0,
+        help=(
+            "flag correctionField values larger than this in magnitude "
+            "(default: 1.0 s)"
+        ),
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="exit with status 1 if any check fails",
@@ -545,6 +555,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pdelay_interval=args.pdelay_interval,
         follow_up_timeout=args.follow_up_timeout / 1000.0,
         tolerance=args.tolerance / 100.0,
+        correction_limit_ns=args.max_correction * 1_000_000_000.0,
         strict=args.strict,
     )
     stats = PtpStats(config=config)

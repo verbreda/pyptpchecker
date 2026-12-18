@@ -18,11 +18,13 @@ from .analysis import (
     AnnounceState,
     HeaderAnalyzer,
     HeaderFieldState,
+    MessageSanityAnalyzer,
     PdelayAnalyzer,
     PdelayMeasurement,
     PdelayState,
     PdelayTimestampState,
     PdelayTwoStepState,
+    SanityState,
     SyncAnalyzer,
     SyncOffsetMeasurement,
     SyncState,
@@ -185,6 +187,7 @@ class PtpStats:
         pdelay_interval: float = PDELAY_INTERVAL,
         follow_up_timeout: float = FOLLOW_UP_TIMEOUT,
         tolerance: float = INTERVAL_TOLERANCE,
+        correction_limit_ns: float = 1_000_000_000.0,
         config: Optional[AnalysisConfig] = None,
         on_pdelay_measurement=None,
         on_sync_offset=None,
@@ -195,6 +198,7 @@ class PtpStats:
                 pdelay_interval=float(pdelay_interval),
                 follow_up_timeout=float(follow_up_timeout),
                 tolerance=float(tolerance),
+                correction_limit_ns=float(correction_limit_ns),
                 domains=set(domains) if domains else None,
             )
         elif domains is not None:
@@ -238,6 +242,7 @@ class PtpStats:
             on_offset=on_sync_offset,
         )
         self.announce_analyzer = AnnounceAnalyzer(config)
+        self.sanity_analyzer = MessageSanityAnalyzer(config)
 
         # Port-keyed last sequence/timestamp for interval/sequence checks.
         # Key includes domain so multiple domains can coexist.
@@ -335,6 +340,26 @@ class PtpStats:
         return self.announce_analyzer.states
 
     @property
+    def message_sanity(self) -> Dict[Tuple[int, bytes], SanityState]:
+        return self.sanity_analyzer.states
+
+    @property
+    def message_sanity_message_count(self) -> int:
+        return self.sanity_analyzer.message_count
+
+    @property
+    def message_length_error_count(self) -> int:
+        return self.sanity_analyzer.length_error_count
+
+    @property
+    def correction_error_count(self) -> int:
+        return self.sanity_analyzer.correction_error_count
+
+    @property
+    def message_sanity_error_count(self) -> int:
+        return self.sanity_analyzer.error_count
+
+    @property
     def announce_count(self) -> int:
         return self.announce_analyzer.count
 
@@ -398,6 +423,10 @@ class PtpStats:
             if message.version != SUPPORTED_VERSION:
                 self.unsupported_version += 1
                 return
+
+            # Structural checks apply to every in-scope PTPv2 message, even
+            # when another check would also report it.
+            self.sanity_analyzer.observe(message, timestamp)
 
             self._add_message(message, timestamp, timestamp_ns)
         finally:
@@ -620,6 +649,7 @@ class PtpStats:
             + self.header_field_mismatch_count
             + self.announce_timing_error_count
             + self.announce_protocol_error_count
+            + self.message_sanity_error_count
         )
 
     @property

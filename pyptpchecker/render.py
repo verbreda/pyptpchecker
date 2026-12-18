@@ -194,6 +194,28 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                     pal.green(f"  Header fields: OK ({baseline})")
                 )
 
+        sanity_errors = [
+            error
+            for (domain, sanity_clock), state in stats.message_sanity.items()
+            if sanity_clock == clock.clock_identity
+            for error in state.length_errors + state.correction_errors
+        ]
+        if sanity_errors:
+            length_count = sum(
+                1
+                for error in sanity_errors
+                if error.kind == "message_length"
+            )
+            correction_count = len(sanity_errors) - length_count
+            lines.append(
+                pal.red(
+                    f"  Message structure: FAILED "
+                    f"({_counted(len(sanity_errors), 'error')}; "
+                    f"{length_count} length, {correction_count} correctionField)"
+                )
+            )
+            lines.extend(_protocol_error_lines(sanity_errors, pal))
+
         sync_state = stats.sync.get(clock.clock_identity)
         if sync_state is not None and sync_state.syncs:
             counts = (
@@ -673,6 +695,13 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "follow_ups": two_step.followups,
                 "timing_errors": len(two_step.errors),
             }
+        sanity = stats.sanity_analyzer.states.get((domain, clock))
+        if sanity is not None:
+            entry["sanity"] = {
+                "messages": sanity.messages,
+                "length_errors": len(sanity.length_errors),
+                "correction_errors": len(sanity.correction_errors),
+            }
         timestamps = stats.pdelay_analyzer.timestamps.get((domain, clock))
         if timestamps is not None:
             entry["pdelay_timestamps"] = {
@@ -813,6 +842,14 @@ def format_diagnostics(
                 f"{timestamps['request_receipt_checks']} requestReceipt, "
                 f"{timestamps['response_origin_checks']} responseOrigin; "
                 f"errors {timestamps['errors']}"
+            )
+        sanity = scope.get("sanity")
+        if sanity:
+            lines.append(
+                f"    structure: "
+                f"{_counted(sanity['messages'], 'message')}; "
+                f"length errors {sanity['length_errors']}, "
+                f"correctionField errors {sanity['correction_errors']}"
             )
         for announce in scope.get("announce", []):
             time_source = announce["last_time_source"]
@@ -1056,6 +1093,13 @@ def format_summary(
                 stats.header_field_mismatch_count,
                 "header field inconsistency",
                 "header field inconsistencies",
+            )
+        )
+    if stats.message_sanity_error_count:
+        details.append(
+            _counted(
+                stats.message_sanity_error_count,
+                "message structure error",
             )
         )
     sync_activity = (
@@ -1441,6 +1485,26 @@ def stats_as_dict(
                 ],
             }
 
+        sanity_clock_states = [
+            state
+            for (domain, sanity_clock), state in stats.message_sanity.items()
+            if sanity_clock == clock.clock_identity
+        ]
+        if sanity_clock_states:
+            entry["message_sanity"] = {
+                "messages": sum(s.messages for s in sanity_clock_states),
+                "length_errors": [
+                    _protocol_error_dict(error)
+                    for state in sanity_clock_states
+                    for error in state.length_errors
+                ],
+                "correction_errors": [
+                    _protocol_error_dict(error)
+                    for state in sanity_clock_states
+                    for error in state.correction_errors
+                ],
+            }
+
         announce_states = [
             (key, state)
             for key, state in stats.announce.items()
@@ -1544,6 +1608,11 @@ def stats_as_dict(
             "intervals": stats.sync_origin_interval_count,
             "interval_target": stats.sync_interval,
             "errors": stats.sync_origin_error_count,
+        },
+        "message_sanity": {
+            "messages": stats.message_sanity_message_count,
+            "length_errors": stats.message_length_error_count,
+            "correction_errors": stats.correction_error_count,
         },
         "announce": {
             "messages": stats.announce_count,

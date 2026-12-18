@@ -54,6 +54,25 @@ INTERVAL_TOLERANCE = 0.25
 FOLLOW_UP_TIMEOUT = 0.010
 FOLLOW_UP_EPSILON = 1e-9
 
+# Message lengths mandated by IEEE 1588-2008 (Table 24).  A few message
+# types may carry optional TLVs, so only a minimum can be enforced for them.
+EXACT_MESSAGE_LENGTHS = {
+    SYNC: 44,
+    DELAY_REQ: 44,
+    PDELAY_REQ: 54,
+    PDELAY_RESP: 54,
+    DELAY_RESP: 44,
+    PDELAY_RESP_FOLLOW_UP: 54,
+    ANNOUNCE: 64,
+}
+MINIMUM_MESSAGE_LENGTHS = {
+    # Follow_Up may carry a Follow_Up information TLV.
+    FOLLOW_UP: 44,
+    # Signaling/Management carry variable-length TLVs.
+    SIGNALING: 44,
+    MANAGEMENT: 48,
+}
+
 # Supported scope: PTPv2 over L2, peer-delay mechanism (802.1AS/gPTP).
 SUPPORTED_VERSION = PTP_VERSION_2
 PEER_DELAY_MESSAGE_TYPES = frozenset(
@@ -61,6 +80,18 @@ PEER_DELAY_MESSAGE_TYPES = frozenset(
 )
 SYNC_MESSAGE_TYPES = frozenset({SYNC, FOLLOW_UP})
 E2E_MESSAGE_TYPES = frozenset({DELAY_REQ, DELAY_RESP})
+
+
+def expected_message_length(message_type: int) -> Optional[int]:
+    """Fixed messageLength for a type, or None when it is variable/unknown."""
+
+    return EXACT_MESSAGE_LENGTHS.get(message_type)
+
+
+def minimum_message_length(message_type: int) -> Optional[int]:
+    """Minimum messageLength for a type with optional/variable TLVs."""
+
+    return MINIMUM_MESSAGE_LENGTHS.get(message_type)
 
 
 def message_type_name(message_type: int) -> str:
@@ -284,8 +315,38 @@ class TimingError:
                 f"Pdelay_Resp_Follow_Up responseOriginTimestamp delta "
                 f"seq {self.sequence_id}"
             )
+        elif self.kind == "sync_follow_up_origin_negative":
+            label = (
+                f"Follow_Up preciseOriginTimestamp moved backwards "
+                f"seq {self.sequence_id}"
+            )
+        elif self.kind == "pdelay_request_receipt_negative":
+            label = (
+                f"Pdelay_Resp requestReceiptTimestamp moved backwards "
+                f"seq {self.sequence_id}"
+            )
+        elif self.kind == "pdelay_response_origin_negative":
+            label = (
+                f"Pdelay_Resp_Follow_Up responseOriginTimestamp moved "
+                f"backwards seq {self.sequence_id}"
+            )
+        elif self.kind == "pdelay_origin_before_receipt":
+            label = (
+                f"Pdelay_Resp_Follow_Up responseOriginTimestamp precedes "
+                f"requestReceiptTimestamp seq {self.sequence_id}"
+            )
         else:
             label = name
+        if self.kind.endswith("_negative"):
+            return (
+                f"{label}{who}: moved backwards by "
+                f"{abs(self.actual or 0.0):.9f} s (not a 48-bit wrap)"
+            )
+        if self.kind == "pdelay_origin_before_receipt":
+            return (
+                f"{label}{who}: precedes requestReceiptTimestamp by "
+                f"{abs(self.actual or 0.0):.9f} s"
+            )
         tolerance_pct = self.tolerance * 100
         return (
             f"{label}{who}: {actual} "

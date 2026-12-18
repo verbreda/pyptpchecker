@@ -289,7 +289,24 @@ class SyncAnalyzer:
         if previous is None:
             return
         state.origin_interval_checks += 1
-        actual = timestamp_delta_ns(origin_ns, previous) / 1_000_000_000.0
+        delta_ns = timestamp_delta_ns(origin_ns, previous)
+        if delta_ns < 0:
+            # A small negative delta is a backwards jump, not a 48-bit wrap.
+            state.timing_errors.append(
+                TimingError(
+                    kind="sync_follow_up_origin_negative",
+                    message_type=FOLLOW_UP,
+                    timestamp=timestamp,
+                    expected=self.config.sync_interval,
+                    actual=delta_ns / 1_000_000_000.0,
+                    tolerance=self.config.tolerance,
+                    sequence_id=message.sequence_id,
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+            return
+        actual = delta_ns / 1_000_000_000.0
         lower = self.config.sync_interval * (1.0 - self.config.tolerance)
         upper = self.config.sync_interval * (1.0 + self.config.tolerance)
         if actual < lower or actual > upper:

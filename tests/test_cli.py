@@ -463,6 +463,87 @@ class CliTests(unittest.TestCase):
         # The exchange is reported once while parsing, not again in the table.
         self.assertEqual(stdout.count("propagation delay"), 1)
 
+    def test_message_structure_results(self) -> None:
+        path = self.directory / "structure.pcap"
+        write_pcap(
+            path,
+            [
+                (
+                    1.0,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=0,
+                            body_length=20,
+                            message_length=54,  # Sync must be 44
+                        )
+                    ),
+                ),
+                (
+                    1.125,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=1,
+                            correction_raw=2_000_000_000 * 65536,
+                        )
+                    ),
+                ),
+            ],
+        )
+
+        code, stdout, stderr = _run(["-r", str(path)])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Message structure", stdout)
+        self.assertIn("Results: FAIL", stdout)
+        self.assertIn("54 != expected 44", stdout)
+        self.assertIn("correctionField", stdout)
+        self.assertIn("exceeds sanity limit", stdout)
+
+        code, stdout, stderr = _run(["-r", str(path), "--json"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["result"], "fail")
+        self.assertEqual(data["message_sanity"]["length_errors"], 1)
+        self.assertEqual(data["message_sanity"]["correction_errors"], 1)
+        checks = {
+            (check["group"], check["name"]): check
+            for check in data["results"]["checks"]
+        }
+        self.assertEqual(
+            checks[("Message structure", "lengths")]["status"], "fail"
+        )
+        self.assertEqual(
+            checks[("Message structure", "correctionField")]["status"],
+            "fail",
+        )
+
+    def test_max_correction_option(self) -> None:
+        path = self.directory / "correction.pcap"
+        write_pcap(
+            path,
+            [
+                (
+                    1.0,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=0,
+                            correction_raw=2_000 * 65536,  # 2 us
+                        )
+                    ),
+                )
+            ],
+        )
+        code, stdout, stderr = _run(
+            ["-r", str(path), "--max-correction", "0.000001"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("exceeds sanity limit", stdout)
+
     def test_results_are_default(self) -> None:
         code, stdout, stderr = _run(["-r", str(self.path)])
         self.assertEqual(code, 0, stderr)

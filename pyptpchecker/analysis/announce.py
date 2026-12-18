@@ -48,11 +48,6 @@ class AnnounceAnalyzer:
                 f"Announce versionPTP {message.version} != 2 on port "
                 f"{message.port_number}"
             )
-        if message.message_length < 64:
-            state.protocol_errors.append(
-                f"Announce messageLength {message.message_length} < 64 on port "
-                f"{message.port_number}"
-            )
 
         if state.last_log_interval is None:
             state.last_log_interval = message.log_message_interval

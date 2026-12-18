@@ -144,9 +144,19 @@ def parse_ptp_header(data: bytes, offset: int) -> Optional[PtpMessage]:
     requesting_clock_identity = None
     requesting_port_number = None
     # Sync and Follow_Up both carry originTimestamp/preciseOriginTimestamp.
-    if message_type in (SYNC, FOLLOW_UP) and len(data) >= offset + PTP_HEADER_SIZE + 10:
-        origin_timestamp_ns = _parse_timestamp_ns(data, offset + PTP_HEADER_SIZE)
-    if message_type == PDELAY_RESP and len(data) >= offset + PTP_HEADER_SIZE + 20:
+    if (
+        message_type in (SYNC, FOLLOW_UP)
+        and message_length >= PTP_HEADER_SIZE + 10
+        and len(data) >= offset + PTP_HEADER_SIZE + 10
+    ):
+        origin_timestamp_ns = _parse_timestamp_ns(
+            data, offset + PTP_HEADER_SIZE
+        )
+    if (
+        message_type == PDELAY_RESP
+        and message_length >= PTP_HEADER_SIZE + 20
+        and len(data) >= offset + PTP_HEADER_SIZE + 20
+    ):
         request_receipt_timestamp_ns = _parse_timestamp_ns(
             data, offset + PTP_HEADER_SIZE
         )
@@ -156,6 +166,7 @@ def parse_ptp_header(data: bytes, offset: int) -> Optional[PtpMessage]:
         requesting_port_number = _be16(data, offset + PTP_HEADER_SIZE + 18)
     if (
         message_type == PDELAY_RESP_FOLLOW_UP
+        and message_length >= PTP_HEADER_SIZE + 20
         and len(data) >= offset + PTP_HEADER_SIZE + 20
     ):
         response_origin_timestamp_ns = _parse_timestamp_ns(
@@ -171,7 +182,11 @@ def parse_ptp_header(data: bytes, offset: int) -> Optional[PtpMessage]:
     announce_time_source = None
     announce_log_message_interval = None
     # Announce body: common header(34) + originTimestamp(10) + 20 bytes = 64.
-    if message_type == 11 and message_length >= 64 and len(data) >= offset + 64:
+    if (
+        message_type == 11
+        and message_length >= 64
+        and len(data) >= offset + 64
+    ):
         announce_log_message_interval = log_message_interval
         body = offset + PTP_HEADER_SIZE
         # originTimestamp(10), currentUtcOffset(2), reserved(1), gmPriority1(1),
