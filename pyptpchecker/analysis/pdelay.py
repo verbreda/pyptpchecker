@@ -51,6 +51,8 @@ class PdelayMeasurement:
     sequence_id: int
     propagation_delay_ns: Optional[float] = None
     neighbor_rate_ratio: Optional[float] = None
+    # Raw ratio before plausibility filtering (kept for diagnostics/warnings).
+    rate_ratio_raw: Optional[float] = None
     t1_ns: Optional[int] = None
     t2_ns: Optional[int] = None
     t3_ns: Optional[int] = None
@@ -540,6 +542,7 @@ class PdelayAnalyzer:
         previous = self._last_complete.get(key)
 
         rate_ratio: Optional[float] = None
+        rate_ratio_raw: Optional[float] = None
         if (
             previous is not None
             and previous.t2_ns is not None
@@ -549,10 +552,15 @@ class PdelayAnalyzer:
             delta_t2 = t2 - previous.t2_ns
             delta_t1 = t1_capture_ns - previous.t1_ns
             if delta_t1:
-                rate_ratio = delta_t2 / delta_t1
-                # Ignore implausible ratios (huge capture gaps, resets).
-                if rate_ratio <= 0.5 or rate_ratio >= 1.5:
-                    rate_ratio = None
+                rate_ratio_raw = delta_t2 / delta_t1
+                # Ignore implausible ratios (huge capture gaps, resets) but
+                # retain the raw value so it can be reported as a warning.
+                if (
+                    self.config.rate_ratio_min
+                    < rate_ratio_raw
+                    < self.config.rate_ratio_max
+                ):
+                    rate_ratio = rate_ratio_raw
 
         ratio = rate_ratio if rate_ratio is not None else 1.0
         propagation_delay_ns: Optional[float] = None
@@ -587,6 +595,7 @@ class PdelayAnalyzer:
             sequence_id=matched.sequence,
             propagation_delay_ns=propagation_delay_ns,
             neighbor_rate_ratio=rate_ratio,
+            rate_ratio_raw=rate_ratio_raw,
             t1_ns=t1_capture_ns,
             t2_ns=t2,
             t3_ns=t3,

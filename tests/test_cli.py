@@ -574,6 +574,56 @@ class CliTests(unittest.TestCase):
         self.assertIn("capture", data["diagnostics"])
         self.assertIn("checks", data["results"])
 
+    def test_warnings_are_reported_without_failing(self) -> None:
+        path = self.directory / "warnings.pcap"
+        write_pcap(
+            path,
+            [
+                (
+                    1.0,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=0,
+                            flags=0,
+                        )
+                    ),
+                ),
+                (
+                    2.0,
+                    ethernet_frame(
+                        ptp_payload(
+                            3,
+                            clock_identity=OTHER,
+                            sequence_id=5,
+                            requesting_clock_identity=MASTER,
+                            requesting_port_number=1,
+                        )
+                    ),
+                ),
+            ],
+        )
+
+        code, stdout, stderr = _run(["-r", str(path)])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Results: PASS", stdout)
+        self.assertIn("warnings", stdout)
+        self.assertIn("WARN", stdout)
+        self.assertIn("Warnings:", stdout)
+
+        code, stdout, stderr = _run(["-r", str(path), "--json"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["result"], "pass")
+        self.assertGreaterEqual(data["results"]["warnings"], 1)
+        self.assertTrue(
+            any(
+                check["status"] == "warn"
+                for check in data["results"]["checks"]
+            )
+        )
+
     def test_results_report(self) -> None:
         path = self.directory / "results.pcap"
         write_pcap(

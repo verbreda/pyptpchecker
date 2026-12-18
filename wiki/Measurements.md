@@ -75,3 +75,8 @@ asymmetrically so.
   and per-scope counters so you can tell timestamp quality from link quality.
 - Backwards Pdelay timestamps are reported as errors and suppress the bogus
   delay estimate.
+- Measurement sanity is checked as warnings: negative or absurd path delay,
+  implausible rate ratio (retained as `rate_ratio_raw` but ignored for the
+  delay), and sudden consecutive Sync-offset jumps. Thresholds live in
+  `AnalysisConfig` (`max_path_delay_ns`, `max_offset_step_ns`,
+  `rate_ratio_min/max`).

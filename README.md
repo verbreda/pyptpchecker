@@ -530,6 +530,22 @@ Smaller negative deltas are reported as `*_negative` errors (for
 Backwards Pdelay timestamps suppress the corresponding delay estimate instead
 of emitting a bogus value.
 
+### Warning-only checks
+
+These are reported as `WARN` and deliberately do not fail the run (a later
+release may make them configurable as errors):
+
+- Messages that do not match an exchange: Follow_Ups with no outstanding Sync,
+  Pdelay responses/follow-ups with no request, unparsed Pdelay bodies.
+- One-step Sync without an `originTimestamp`, two-step Sync carrying one, or a
+  Follow_Up with a zero `preciseOriginTimestamp`.
+- Announce sequence gaps and clocks that transmit Sync but no Announce.
+- Zero source `clockIdentity`/`portNumber` and reserved message types
+  (4-7, 14-15).
+- Measurement sanity: negative or absurd path delay, implausible rate ratio
+  (ignored for the delay estimate), and sudden jumps between consecutive
+  Sync offsets (thresholds live in `AnalysisConfig`).
+
 ## Per-port validation and protocol checks
 
 Sequence, interval, two-step and timestamp-progression checks are evaluated
@@ -563,16 +579,17 @@ capture statistics can still be collected by scripts.
 
 The per-clock table is useful while a capture runs, but it repeats a lot of
 `OK` lines and does not make the overall outcome obvious.  By default the run
-now ends with a checklist that groups the criteria (capture, header fields,
-Sync/Follow_Up, peer delay, Announce), states **PASS** / **FAIL** / **SKIP**
-for each, lists the failures under the affected check, and separates
+now ends with a checklist that groups the criteria (capture, message
+structure, header fields, Sync/Follow_Up, peer delay, Announce, message
+matching, measurements), states **PASS** / **FAIL** / **WARN** / **SKIP** for
+each, lists the failures and warnings under the affected check, and separates
 informational measurements from pass/fail criteria.  `--no-results` restores
 the previous one-line summary (also suppressed by `--quiet`).
 
 A clean capture:
 
 ```
-Results: PASS (17 passed, 0 failed)
+Results: PASS (24 passed, 0 failed)
 
 Capture
   PASS  frame parsing              69 frames, 68 PTP messages, 2 clock identities (1 non-PTP)
@@ -580,6 +597,7 @@ Capture
 Message structure
   PASS  lengths                    68 messages checked against IEEE 1588 lengths
   PASS  correctionField            68 messages within +/-1 s
+  PASS  source identity/types      non-zero source identities, no reserved message types
 
 Header fields
   PASS  consistency                2 clock identities consistent
@@ -590,6 +608,7 @@ Sync / Follow_Up
   PASS  two-step Follow_Up         20 two-step Sync, 20 Follow_Up
   PASS  Follow_Up origin interval  19 intervals at ~0.125 s
   PASS  protocol                   no protocol violations
+  PASS  flag/timestamp             one/two-step flags and origin timestamps consistent
 
 Peer delay
   PASS  sequence                   6 requests, 6 responses, 6 follow-ups
@@ -602,17 +621,25 @@ Peer delay
 Announce
   PASS  interval                   4 messages, 3 interval checks
   PASS  fields and version         grandmaster/stepsRemoved/timeSource stable
+  PASS  sequence                   sequence increments by one per port
+  PASS  coverage                   every Sync sender also sends Announce
 
-Measurements (informational)
+Message matching
+  PASS  unmatched messages         all parsed messages matched an exchange
+
+Measurements
+  PASS  path delay sanity          no negative or implausible path delays/rate ratios
   INFO  Pdelay path delay          6 exchanges, mean path delay 400.0 ns, last rate ratio 1.000000000
+  PASS  offset stability           consecutive offsets change smoothly
   INFO  Sync offset                20 Sync/Follow_Up pairs, mean slave-master offset 500.0 ns, last 500.0 ns
 ```
 
 A capture with problems:
 
 ```
-Results: FAIL (5 passed, 9 failed, 3 not applicable)
+Results: FAIL (9 passed, 9 failed, 1 warnings, 3 not applicable)
 Failed: Header fields / consistency, Sync / Follow_Up / sequence, Sync / Follow_Up / interval, Sync / Follow_Up / two-step Follow_Up, Peer delay / sequence, Peer delay / interval, Peer delay / two-step Follow_Up, Announce / interval, Announce / fields and version
+Warnings: Sync / Follow_Up / flag/timestamp
 
 Message structure
   PASS  lengths                    9 messages checked against IEEE 1588 lengths
@@ -632,8 +659,10 @@ Sync / Follow_Up
 
 Checks that had no traffic to evaluate are shown as `SKIP` (for example peer
 delay in a Sync-only capture), so it is clear what was and was not verified.
-By default only the first five errors of a failing check are shown; `--debug`
-shows all of them.
+`WARN` marks suspicious-but-not-yet-fatal findings; warnings are counted and
+listed but do not change the verdict or `--strict` exit status. By default only
+the first five errors of a failing or warning check are shown; `--debug` shows
+all of them.
 `INFO` rows report measurements and never decide the verdict.  The verdict
 matches the JSON `"result"` field, so `--strict` gives both a CI exit status
 and a readable report.  JSON output always includes the same structure under
@@ -678,7 +707,8 @@ clock identity:
   "libpcap": "libpcap version ...",
   "result": "pass",
   "error_count": 0,
-  "results": {"verdict": "pass", "passed": 17, "failed": 0, "skipped": 0,
+  "results": {"verdict": "pass", "passed": 24, "failed": 0, "skipped": 0,
+              "warnings": 0,
               "checks": [{"group": "Capture", "name": "frame parsing",
                           "status": "pass", "detail": "...", "errors": []}]},
   "source": {"kind": "file", "path": "capture.pcap", "linktype": 1,

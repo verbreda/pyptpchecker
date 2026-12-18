@@ -88,10 +88,30 @@ previous timestamp is within an hour of the epoch end and the new one within an
 hour of the epoch start. Smaller negative deltas are reported as backwards
 jumps instead of an ~8.9-million-year interval.
 
+## Warning-only checks
+
+The following are reported as **WARN**: visible and counted, but they do not
+change the verdict or `--strict` exit status (warnings-as-errors may become a
+future option).
+
+- **Unmatched messages** — Follow_Ups with no outstanding Sync, Pdelay
+  responses/follow-ups with no request, unparsed Pdelay bodies. A capture that
+  starts mid-exchange can legitimately trigger this.
+- **Flag/timestamp consistency** — one-step Sync without an `originTimestamp`,
+  two-step Sync carrying one, Follow_Up with a zero `preciseOriginTimestamp`.
+- **Announce sequence** — sequence does not increment by one per port; and
+  **coverage** — a clock transmits Sync but no Announce (common 802.1AS
+  misconfiguration, but a short/filtered capture can also cause it).
+- **Source identity/types** — zero `clockIdentity` or `portNumber`, reserved
+  message types 4-7/14-15.
+- **Measurement sanity** — negative or absurd path delay, implausible rate
+  ratio (ignored for the delay estimate), sudden consecutive Sync-offset jumps.
+
 ## Results statuses
 
 - **PASS** — the criterion ran and found no problems.
 - **FAIL** — at least one violation; details are listed under the check.
+- **WARN** — suspicious finding that does not change the verdict.
 - **SKIP** — no traffic exercised the criterion (for example peer delay in a
   Sync-only capture).
 - **INFO** — measurements, never part of the verdict.

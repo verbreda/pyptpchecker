@@ -68,6 +68,7 @@ class SyncState:
     origin_interval_checks: int = 0
     last_follow_up_origin_by_port: Dict[int, int] = field(default_factory=dict)
     protocol_errors: List[ProtocolError] = field(default_factory=list)
+    protocol_warnings: List[ProtocolError] = field(default_factory=list)
     offsets: List[SyncOffsetMeasurement] = field(default_factory=list)
 
 
@@ -101,6 +102,7 @@ class SyncAnalyzer:
             key = (message.domain, message.clock_identity)
             state = self.states.setdefault(key, SyncState())
             state.syncs += 1
+            self._check_sync_timestamp(state, message, timestamp)
             pending = state.pending_by_port.setdefault(message.port_number, [])
             pending.append(
                 PendingSync(
@@ -159,6 +161,21 @@ class SyncAnalyzer:
             self.unmatched_followups += 1
             return
 
+        if not message.origin_timestamp_ns:
+            follow_state.protocol_warnings.append(
+                ProtocolError(
+                    kind="follow_up_missing_origin",
+                    message_type=FOLLOW_UP,
+                    timestamp=timestamp,
+                    sequence_id=message.sequence_id,
+                    detail=(
+                        f"Follow_Up seq {message.sequence_id} port "
+                        f"{message.port_number}: zero preciseOriginTimestamp"
+                    ),
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
         self._check_follow_up_origin(follow_state, message, timestamp)
         follow_state.followups += 1
         follow_pending = follow_state.pending_by_port.get(message.port_number)
@@ -240,6 +257,45 @@ class SyncAnalyzer:
                 source_port_number=message.port_number,
             )
         )
+
+    def _check_sync_timestamp(
+        self,
+        state: SyncState,
+        message: PtpMessage,
+        timestamp: float,
+    ) -> None:
+        origin = message.origin_timestamp_ns
+        if message.two_step and origin:
+            state.protocol_warnings.append(
+                ProtocolError(
+                    kind="two_step_sync_origin",
+                    message_type=SYNC,
+                    timestamp=timestamp,
+                    sequence_id=message.sequence_id,
+                    detail=(
+                        f"two-step Sync seq {message.sequence_id} port "
+                        f"{message.port_number} carries a non-zero "
+                        f"originTimestamp"
+                    ),
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+        elif not message.two_step and not origin:
+            state.protocol_warnings.append(
+                ProtocolError(
+                    kind="one_step_sync_origin",
+                    message_type=SYNC,
+                    timestamp=timestamp,
+                    sequence_id=message.sequence_id,
+                    detail=(
+                        f"one-step Sync seq {message.sequence_id} port "
+                        f"{message.port_number} has no originTimestamp"
+                    ),
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
 
     def _measure_offset(
         self,

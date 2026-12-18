@@ -6,7 +6,7 @@ At the end of a file replay or live capture, the tool prints a grouped
 checklist:
 
 ```
-Results: PASS (17 passed, 0 failed)
+Results: PASS (24 passed, 0 failed, 1 warnings)
 
 Capture
   PASS  frame parsing              69 frames, 68 PTP messages, 2 clock identities (1 non-PTP)
@@ -23,9 +23,12 @@ Sync / Follow_Up
   ...
 ```
 
-- **Verdict** and counts first, plus a one-line list of failed criteria.
-- **PASS / FAIL / SKIP** rows per criterion; **INFO** rows for measurements.
-- Failures show the first five errors; `--debug` shows all of them.
+- **Verdict** and counts first, plus one-line lists of failed criteria and
+  warnings.
+- **PASS / FAIL / WARN / SKIP** rows per criterion; **INFO** rows for
+  measurements.
+- Failures/warnings show the first five entries; `--debug` shows all of them.
+- Warnings are counted but do not change the verdict or `--strict` exit status.
 - `--no-results` restores the one-line summary; `--quiet` suppresses the
   banner/source/checklist (table still prints).
 
@@ -66,7 +69,7 @@ Capture errors print a Python traceback in `--debug` mode.
 | `scope` | profile, transport, validated areas |
 | `source` | file/interface, linktype, filter; live timestamps (`timestamp_type`, `timestamp_precision`, `timestamp_fallback`) |
 | `capture` | frames, PTP messages, non-PTP, malformed, non-v2, filtered, span |
-| `results` | verdict, passed/failed/skipped and a `checks` array (group, name, status, detail, errors) |
+| `results` | verdict, passed/failed/skipped/warnings and a `checks` array (group, name, status, detail, errors) |
 | `message_sanity` | messages checked, length errors, correctionField errors |
 | `announce` | message/interval counts and error counts |
 | `pdelay_sequence`, `pdelay_timing`, `pdelay_protocol` | peer-delay checks |
@@ -86,7 +89,8 @@ Example top level:
   "result": "pass",
   "error_count": 0,
   "scope": {"profile": "ieee1588-v2-l2-pdelay", "transport": "ethernet-layer2"},
-  "results": {"verdict": "pass", "passed": 17, "failed": 0, "skipped": 0,
+  "results": {"verdict": "pass", "passed": 24, "failed": 0, "skipped": 0,
+              "warnings": 0,
               "checks": [{"group": "Capture", "name": "frame parsing",
                           "status": "pass", "detail": "...", "errors": []}]},
   "clocks": [{"clock_identity": "00:1b:21:ff:fe:aa:bb:cc", "domains": [0]}]
@@ -99,5 +103,8 @@ Example top level:
 pyptpchecker -r capture.pcap --strict --json > report.json
 ```
 
-`--strict` exits 1 on any failed check; the JSON `results.checks` array is
-stable enough for scripts (`group`, `name`, `status`, `detail`, `errors`).
+`--strict` exits 1 on any failed check (warnings do not change the exit
+status); the JSON `results.checks` array is stable enough for scripts
+(`group`, `name`, `status`, `detail`, `errors`). Per-clock JSON also exposes
+warning lists in `sync_protocol.warnings`, `announce.sequence_warnings` and
+`message_sanity.identity_warnings`.

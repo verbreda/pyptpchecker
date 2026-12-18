@@ -99,6 +99,9 @@ class Palette:
     def red(self, text: str) -> str:
         return self._wrap("31", text)
 
+    def yellow(self, text: str) -> str:
+        return self._wrap("33", text)
+
 
 def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
     """Render the per-clock, per-message-type TX/RX table."""
@@ -559,17 +562,49 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
             else:
                 lines.append(pal.green(f"  Announce: OK ({detail})"))
 
+        clock_warnings = []
+        for (domain, warn_clock), sync_entry in stats.sync_by_domain.items():
+            if warn_clock == clock.clock_identity:
+                clock_warnings.extend(sync_entry.protocol_warnings)
+        for (domain, warn_clock), sanity_entry in stats.message_sanity.items():
+            if warn_clock == clock.clock_identity:
+                clock_warnings.extend(sanity_entry.identity_warnings)
+        for (domain, warn_clock, _port), announce_entry in stats.announce.items():
+            if warn_clock == clock.clock_identity:
+                clock_warnings.extend(announce_entry.sequence_warnings)
+        if clock_warnings:
+            lines.append(
+                pal.yellow(
+                    f"  Warnings: "
+                    f"{_counted(len(clock_warnings), 'warning')}"
+                )
+            )
+            for warning in clock_warnings[:5]:
+                lines.append(pal.dim("    " + warning.describe()))
+            if len(clock_warnings) > 5:
+                lines.append(
+                    pal.dim(
+                        f"    ... and {len(clock_warnings) - 5} more "
+                        "(see --results)"
+                    )
+                )
+
         lines.append("")
 
     return "\n".join(line.rstrip() for line in lines).rstrip()
 
 
-def _result_error_lines(errors: List[str], pal: Palette, debug: bool) -> List[str]:
+def _result_error_lines(
+    errors: List[str],
+    pal: Palette,
+    debug: bool,
+    *,
+    warn: bool = False,
+) -> List[str]:
     limit = None if debug else 5
     shown = errors if limit is None else errors[:limit]
-    lines = [
-        pal.red(f"        {error}") for error in shown
-    ]
+    colour = pal.yellow if warn else pal.red
+    lines = [colour(f"        {error}") for error in shown]
     if limit is not None and len(errors) > limit:
         lines.append(
             pal.dim(f"        ... and {len(errors) - limit} more (use --debug)")
@@ -585,7 +620,7 @@ def format_results(
 ) -> str:
     """Render the end-of-capture pass/fail checklist."""
 
-    from .results import FAIL, INFO, PASS, SKIP, build_report
+    from .results import FAIL, INFO, PASS, SKIP, WARN, build_report
 
     pal = palette or Palette(False)
     report = build_report(stats)
@@ -598,6 +633,8 @@ def format_results(
         f"{report.passed} passed",
         f"{report.failed} failed",
     ]
+    if report.warnings:
+        counts.append(f"{report.warnings} warnings")
     if report.skipped:
         counts.append(f"{report.skipped} not applicable")
     lines = [f"Results: {verdict} ({', '.join(counts)})"]
@@ -610,6 +647,14 @@ def format_results(
     ]
     if failed_checks:
         lines.append(pal.red("Failed: " + ", ".join(failed_checks)))
+    warning_checks = [
+        f"{group.title} / {check.name}"
+        for group in report.groups
+        for check in group.checks
+        if check.status == WARN
+    ]
+    if warning_checks:
+        lines.append(pal.yellow("Warnings: " + ", ".join(warning_checks)))
 
     name_width = max(
         (
@@ -628,6 +673,8 @@ def format_results(
                 status = pal.green(PASS)
             elif check.status == FAIL:
                 status = pal.red(FAIL)
+            elif check.status == WARN:
+                status = pal.yellow(WARN)
             elif check.status == INFO:
                 status = pal.cyan(INFO)
             else:
@@ -638,9 +685,14 @@ def format_results(
             )
             lines.append(line.rstrip())
             if check.errors:
-                if check.status == FAIL:
+                if check.status in (FAIL, WARN):
                     lines.extend(
-                        _result_error_lines(check.errors, pal, debug)
+                        _result_error_lines(
+                            check.errors,
+                            pal,
+                            debug,
+                            warn=check.status == WARN,
+                        )
                     )
                 else:
                     for error in check.errors:
@@ -677,6 +729,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "sequence_errors": len(sync.errors),
                 "timing_errors": len(sync.timing_errors),
                 "protocol_errors": len(sync.protocol_errors),
+                "warnings": len(sync.protocol_warnings),
             }
         pdelay = stats.pdelay_by_domain.get((domain, clock))
         if pdelay is not None:
@@ -702,6 +755,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "messages": sanity.messages,
                 "length_errors": len(sanity.length_errors),
                 "correction_errors": len(sanity.correction_errors),
+                "identity_warnings": len(sanity.identity_warnings),
             }
         timestamps = stats.pdelay_analyzer.timestamps.get((domain, clock))
         if timestamps is not None:
@@ -718,6 +772,7 @@ def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
                 "interval_checks": state.interval_checks,
                 "timing_errors": len(state.timing_errors),
                 "protocol_errors": len(state.protocol_errors),
+                "sequence_warnings": len(state.sequence_warnings),
                 "last_log_message_interval": state.last_log_interval,
                 "last_grandmaster_identity": (
                     format_clock_identity(state.last_gm_identity)
@@ -816,7 +871,8 @@ def format_diagnostics(
                 f"{sync['origin_interval_checks']} origin intervals; "
                 f"errors seq {sync['sequence_errors']}, "
                 f"timing {sync['timing_errors']}, "
-                f"protocol {sync['protocol_errors']}"
+                f"protocol {sync['protocol_errors']}, "
+                f"warnings {sync['warnings']}"
             )
         pdelay = scope.get("pdelay_requester")
         if pdelay:
@@ -850,7 +906,8 @@ def format_diagnostics(
                 f"    structure: "
                 f"{_counted(sanity['messages'], 'message')}; "
                 f"length errors {sanity['length_errors']}, "
-                f"correctionField errors {sanity['correction_errors']}"
+                f"correctionField errors {sanity['correction_errors']}, "
+                f"identity warnings {sanity['identity_warnings']}"
             )
         for announce in scope.get("announce", []):
             time_source = announce["last_time_source"]
@@ -866,7 +923,8 @@ def format_diagnostics(
                 f"stepsRemoved {announce['last_steps_removed']}, "
                 f"timeSource {time_source_text}; "
                 f"errors timing {announce['timing_errors']}, "
-                f"protocol {announce['protocol_errors']}"
+                f"protocol {announce['protocol_errors']}, "
+                f"sequence warnings {announce['sequence_warnings']}"
             )
 
     exchanges = data["pdelay_exchanges"]
@@ -1046,6 +1104,11 @@ def _pdelay_measurement_dict(measurement) -> Dict[str, Any]:
         "neighbor_rate_ratio": (
             round(measurement.neighbor_rate_ratio, 12)
             if measurement.neighbor_rate_ratio is not None
+            else None
+        ),
+        "rate_ratio_raw": (
+            round(measurement.rate_ratio_raw, 12)
+            if measurement.rate_ratio_raw is not None
             else None
         ),
         "t1_ns": measurement.t1_ns,
@@ -1365,13 +1428,18 @@ def stats_as_dict(
                     ],
                 }
 
-            if sync_state.protocol_errors:
+            if sync_state.protocol_errors or sync_state.protocol_warnings:
                 entry["sync_protocol"] = {
                     "errors": [
                         _protocol_error_dict(error)
                         for error in sync_state.protocol_errors
                     ],
                 }
+                if sync_state.protocol_warnings:
+                    entry["sync_protocol"]["warnings"] = [
+                        _protocol_error_dict(error)
+                        for error in sync_state.protocol_warnings
+                    ]
 
         offsets = stats.sync_offsets_for(clock.clock_identity)
         if offsets:
@@ -1508,6 +1576,11 @@ def stats_as_dict(
                     for state in sanity_clock_states
                     for error in state.correction_errors
                 ],
+                "identity_warnings": [
+                    _protocol_error_dict(error)
+                    for state in sanity_clock_states
+                    for error in state.identity_warnings
+                ],
             }
 
         announce_states = [
@@ -1528,6 +1601,11 @@ def stats_as_dict(
                 ],
                 "protocol_errors": [
                     err for _, s in announce_states for err in s.protocol_errors
+                ],
+                "sequence_warnings": [
+                    _protocol_error_dict(warning)
+                    for _, s in announce_states
+                    for warning in s.sequence_warnings
                 ],
                 "ports": [
                     {

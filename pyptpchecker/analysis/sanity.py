@@ -7,6 +7,7 @@ from typing import Dict, List, Tuple
 
 from ..config import AnalysisConfig
 from ..model import (
+    RESERVED_MESSAGE_TYPES,
     ProtocolError,
     PtpMessage,
     expected_message_length,
@@ -22,6 +23,7 @@ class SanityState:
     messages: int = 0
     length_errors: List[ProtocolError] = field(default_factory=list)
     correction_errors: List[ProtocolError] = field(default_factory=list)
+    identity_warnings: List[ProtocolError] = field(default_factory=list)
 
 
 class MessageSanityAnalyzer:
@@ -38,6 +40,7 @@ class MessageSanityAnalyzer:
 
         self._check_length(state, message, timestamp)
         self._check_correction(state, message, timestamp)
+        self._check_identity(state, message, timestamp)
 
     def _check_length(
         self, state: SanityState, message: PtpMessage, timestamp: float
@@ -100,6 +103,53 @@ class MessageSanityAnalyzer:
             )
         )
 
+    def _check_identity(
+        self, state: SanityState, message: PtpMessage, timestamp: float
+    ) -> None:
+        if message.clock_identity == b"\x00" * 8:
+            state.identity_warnings.append(
+                ProtocolError(
+                    kind="zero_clock_identity",
+                    message_type=message.message_type,
+                    timestamp=timestamp,
+                    sequence_id=message.sequence_id,
+                    detail=(
+                        f"{message_type_name(message.message_type)} seq "
+                        f"{message.sequence_id}: source clockIdentity is zero"
+                    ),
+                    source_port_number=message.port_number,
+                )
+            )
+        if message.port_number == 0:
+            state.identity_warnings.append(
+                ProtocolError(
+                    kind="zero_port_number",
+                    message_type=message.message_type,
+                    timestamp=timestamp,
+                    sequence_id=message.sequence_id,
+                    detail=(
+                        f"{message_type_name(message.message_type)} seq "
+                        f"{message.sequence_id}: source portNumber is zero"
+                    ),
+                    source_clock_identity=message.clock_identity,
+                )
+            )
+        if message.message_type in RESERVED_MESSAGE_TYPES:
+            state.identity_warnings.append(
+                ProtocolError(
+                    kind="reserved_message_type",
+                    message_type=message.message_type,
+                    timestamp=timestamp,
+                    sequence_id=message.sequence_id,
+                    detail=(
+                        f"reserved messageType "
+                        f"{message.message_type} seq {message.sequence_id}"
+                    ),
+                    source_clock_identity=message.clock_identity,
+                    source_port_number=message.port_number,
+                )
+            )
+
     @property
     def message_count(self) -> int:
         return sum(state.messages for state in self.states.values())
@@ -115,5 +165,16 @@ class MessageSanityAnalyzer:
         )
 
     @property
+    def identity_warning_count(self) -> int:
+        return sum(
+            len(state.identity_warnings)
+            for state in self.states.values()
+        )
+
+    @property
     def error_count(self) -> int:
         return self.length_error_count + self.correction_error_count
+
+    @property
+    def warning_count(self) -> int:
+        return self.identity_warning_count

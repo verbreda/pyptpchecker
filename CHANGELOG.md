@@ -25,6 +25,12 @@ All notable changes to this project are documented here. The format follows
 - Strict IEEE 1588 messageLength validation per message type (fixed lengths
   and TLV-bearing minimums) and `correctionField` sanity limits
   (`--max-correction`).
+- Warning-only checks (`WARN`, counted but not failing): unmatched
+  Follow_Ups/Pdelay responses/Pdelay follow-ups/unparsed bodies, one/two-step
+  Sync flag vs originTimestamp consistency, Announce sequence gaps and missing
+  Announce coverage, zero source identity/reserved message types, and
+  measurement sanity (negative/absurd path delay, implausible rate ratio,
+  consecutive Sync-offset jumps).
 - Backwards-timestamp detection (`*_negative` errors) that no longer confuses
   a small negative delta with a 48-bit timestamp wrap; Pdelay body ordering
   (`pdelay_origin_before_receipt`) is checked too.

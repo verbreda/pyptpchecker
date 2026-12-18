@@ -6,13 +6,20 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from ..config import AnalysisConfig
-from ..model import ANNOUNCE, PtpMessage, TimingError, format_clock_identity
+from ..model import (
+    ANNOUNCE,
+    ProtocolError,
+    PtpMessage,
+    TimingError,
+    format_clock_identity,
+)
 
 
 @dataclass
 class AnnounceState:
     count: int = 0
     last_log_interval: Optional[int] = None
+    last_sequence: Optional[int] = None
     last_timestamp: Optional[float] = None
     interval_checks: int = 0
     last_gm_identity: Optional[bytes] = None
@@ -20,6 +27,7 @@ class AnnounceState:
     last_time_source: Optional[int] = None
     timing_errors: List[TimingError] = field(default_factory=list)
     protocol_errors: List[str] = field(default_factory=list)
+    sequence_warnings: List[ProtocolError] = field(default_factory=list)
 
 
 class AnnounceAnalyzer:
@@ -41,6 +49,25 @@ class AnnounceAnalyzer:
         key = (message.domain, message.clock_identity, message.port_number)
         state = self.states.setdefault(key, AnnounceState())
         state.count += 1
+        if state.last_sequence is not None:
+            expected_sequence = (state.last_sequence + 1) & 0xFFFF
+            if message.sequence_id != expected_sequence:
+                state.sequence_warnings.append(
+                    ProtocolError(
+                        kind="announce_sequence",
+                        message_type=ANNOUNCE,
+                        timestamp=timestamp,
+                        sequence_id=message.sequence_id,
+                        detail=(
+                            f"Announce seq {message.sequence_id} on port "
+                            f"{message.port_number}: expected "
+                            f"{expected_sequence}"
+                        ),
+                        source_clock_identity=message.clock_identity,
+                        source_port_number=message.port_number,
+                    )
+                )
+        state.last_sequence = message.sequence_id
 
         # Cross-check against scope/common fields.
         if message.version != 2:

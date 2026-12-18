@@ -47,6 +47,9 @@ PTP_FLAG_TWO_STEP = 0x0200
 
 MESSAGE_TYPE_ORDER = (0, 8, 1, 9, 2, 3, 10, 11, 12, 13)
 
+# Message types reserved by IEEE 1588 (no defined body format here).
+RESERVED_MESSAGE_TYPES = frozenset({4, 5, 6, 7, 14, 15})
+
 # Defaults (also exposed via config).
 SYNC_INTERVAL = 0.125
 PDELAY_INTERVAL = 1.0

@@ -19,6 +19,11 @@ class AnalysisConfig:
     tolerance: float = 0.25
     # Sanity bound for a single message's correctionField (nanoseconds).
     correction_limit_ns: float = 1_000_000_000.0  # 1 second
+    # Warning thresholds for measurement sanity (nanoseconds).
+    max_path_delay_ns: float = 10_000_000.0  # 10 ms
+    max_offset_step_ns: float = 1_000_000.0  # 1 ms
+    rate_ratio_min: float = 0.5
+    rate_ratio_max: float = 1.5
     domains: Optional[Set[int]] = None
     # Scope/profile. Only PTPv2 over L2 peer-delay is validated.
     profile: str = "ieee1588-v2-l2-pdelay"
@@ -31,6 +36,10 @@ class AnalysisConfig:
             follow_up_timeout=self.follow_up_timeout,
             tolerance=self.tolerance,
             correction_limit_ns=self.correction_limit_ns,
+            max_path_delay_ns=self.max_path_delay_ns,
+            max_offset_step_ns=self.max_offset_step_ns,
+            rate_ratio_min=self.rate_ratio_min,
+            rate_ratio_max=self.rate_ratio_max,
             domains=set(domains) if domains else None,
             profile=self.profile,
             strict=self.strict,

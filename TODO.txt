@@ -38,6 +38,8 @@ CLI / UX
 - Results view: add --only-failed; consider a --results-format text|json
   selector and per-clock/per-domain rows under failing checks; optionally
   emit JUnit XML for CI dashboards.
+- Add --warnings-as-errors (and CLI overrides for the measurement sanity
+  thresholds) once the warn-only checks have proven low-noise in the field.
 
 Pdelay / offset measurements
 - Offer adapter-unsynced timestamps (PCAP_TSTAMP_ADAPTER_UNSYNCED) as an

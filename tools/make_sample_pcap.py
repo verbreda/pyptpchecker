@@ -209,7 +209,7 @@ def build_sample() -> List[Tuple[int, bytes]]:
             sequence_id=index,
             flags=TWO_STEP,
             tags=tags,
-            origin_timestamp_ns=origin_ns,
+            # Two-step Sync carries no origin timestamp; the Follow_Up does.
         )
         add(
             timestamp + PATH_DELAY + 0.001,
