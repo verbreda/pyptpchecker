@@ -541,6 +541,70 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
     return "\n".join(line.rstrip() for line in lines).rstrip()
 
 
+def format_results(stats: PtpStats, palette: Optional[Palette] = None) -> str:
+    """Render the end-of-capture pass/fail checklist."""
+
+    from .results import FAIL, INFO, PASS, SKIP, build_report
+
+    pal = palette or Palette(False)
+    report = build_report(stats)
+
+    if report.verdict == PASS:
+        verdict = pal.bold(pal.green("PASS"))
+    else:
+        verdict = pal.bold(pal.red("FAIL"))
+    counts = [
+        f"{report.passed} passed",
+        f"{report.failed} failed",
+    ]
+    if report.skipped:
+        counts.append(f"{report.skipped} not applicable")
+    lines = [f"Results: {verdict} ({', '.join(counts)})"]
+
+    failed_checks = [
+        f"{group.title} / {check.name}"
+        for group in report.groups
+        for check in group.checks
+        if check.status == FAIL
+    ]
+    if failed_checks:
+        lines.append(pal.red("Failed: " + ", ".join(failed_checks)))
+
+    name_width = max(
+        (
+            len(check.name)
+            for group in report.groups
+            for check in group.checks
+        ),
+        default=10,
+    )
+
+    for group in report.groups:
+        lines.append("")
+        lines.append(pal.bold(group.title))
+        for check in group.checks:
+            if check.status == PASS:
+                status = pal.green(PASS)
+            elif check.status == FAIL:
+                status = pal.red(FAIL)
+            elif check.status == INFO:
+                status = pal.cyan(INFO)
+            else:
+                status = pal.dim(SKIP)
+            line = (
+                f"  {status}  {check.name:<{name_width}}"
+                f"  {check.detail}"
+            )
+            lines.append(line.rstrip())
+            for error in check.errors:
+                if check.status == FAIL:
+                    lines.append(pal.red(f"        {error}"))
+                else:
+                    lines.append(pal.dim(f"        {error}"))
+
+    return "\n".join(lines)
+
+
 def format_sync_offset(measurement, palette: Optional[Palette] = None) -> str:
     """One line describing a Sync/Follow_Up slave-master offset estimate."""
 
@@ -844,6 +908,12 @@ def _protocol_error_dict(error: ProtocolError) -> Dict[str, Any]:
         ),
         "source_port_number": error.source_port_number,
     }
+
+
+def _results_as_dict(stats: PtpStats) -> Dict[str, Any]:
+    from .results import build_report
+
+    return build_report(stats).as_dict()
 
 
 def stats_as_dict(
@@ -1204,6 +1274,7 @@ def stats_as_dict(
             stats.pdelay_measurements
         ),
         "sync_offset": _sync_offset_stats(stats.sync_offsets),
+        "results": _results_as_dict(stats),
         "pdelay_timing": {
             "intervals": stats.pdelay_interval_count,
             "interval_target": stats.pdelay_interval,

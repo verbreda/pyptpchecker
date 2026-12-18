@@ -23,6 +23,7 @@ from .render import (
     Palette,
     dumps,
     format_pdelay_measurement,
+    format_results,
     format_summary,
     format_sync_offset,
     format_table,
@@ -228,6 +229,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with status 1 if any check fails",
     )
     parser.add_argument(
+        "--results",
+        action="store_true",
+        help=(
+            "print a pass/fail checklist of every check at the end instead "
+            "of the one-line summary"
+        ),
+    )
+    parser.add_argument(
         "--show-pdelay",
         action="store_true",
         help=(
@@ -355,7 +364,10 @@ def _render_screen(
             for measurement in recent:
                 lines.append(format_pdelay_measurement(measurement, palette))
 
-    if not args.quiet:
+    if args.results:
+        lines.append("")
+        lines.append(format_results(stats, palette))
+    elif not args.quiet:
         lines.append("")
         lines.append(
             format_summary(

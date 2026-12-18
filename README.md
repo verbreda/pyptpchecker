@@ -171,6 +171,7 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
     --follow-up-timeout MS  two-step Follow_Up timeout (default 10 ms)
     --tolerance PCT     timing deviation tolerance (default 25%)
     --strict            exit with status 1 if any check fails
+    --results           end with a pass/fail checklist of every criterion
     --show-pdelay       print per-exchange propagation delay / rate ratio
     --show-offset       print per-pair slave-master clock offset
 -j, --json              machine readable JSON output
@@ -490,6 +491,76 @@ Use `--strict` to make the process exit with status 1 when any check fails.
 The JSON output always contains an overall `"result": "pass" | "fail"` field
 and an `error_count`.  Without `--strict`, the exit status remains 0 so that
 capture statistics can still be collected by scripts.
+
+## End-of-capture results checklist
+
+The per-clock table is useful while a capture runs, but it repeats a lot of
+`OK` lines and does not make the overall outcome obvious.  `--results` ends the
+run with a checklist that groups the criteria (capture, header fields,
+Sync/Follow_Up, peer delay, Announce), states **PASS** / **FAIL** / **SKIP**
+for each, lists the failures under the affected check, and separates
+informational measurements from pass/fail criteria.
+
+A clean capture:
+
+```
+Results: PASS (15 passed, 0 failed)
+
+Capture
+  PASS  frame parsing              69 frames, 68 PTP messages, 2 clock identities (1 non-PTP)
+
+Header fields
+  PASS  consistency                2 clock identities consistent
+
+Sync / Follow_Up
+  PASS  sequence                   20 Sync, 20 Follow_Up
+  PASS  interval                   19 intervals at ~0.125 s
+  PASS  two-step Follow_Up         20 two-step Sync, 20 Follow_Up
+  PASS  Follow_Up origin interval  19 intervals at ~0.125 s
+  PASS  protocol                   no protocol violations
+
+Peer delay
+  PASS  sequence                   6 requests, 6 responses, 6 follow-ups
+  PASS  interval                   4 intervals at ~1.000 s
+  PASS  two-step Follow_Up         6 two-step responses, 6 follow-ups
+  PASS  requestReceipt interval    4 intervals at ~1.000 s
+  PASS  responseOrigin interval    4 intervals at ~1.000 s
+  PASS  protocol                   no protocol violations
+
+Announce
+  PASS  interval                   4 messages, 3 interval checks
+  PASS  fields and version         grandmaster/stepsRemoved/timeSource stable
+
+Measurements (informational)
+  INFO  Pdelay path delay          6 exchanges, mean path delay 400.0 ns, last rate ratio 1.000000000
+  INFO  Sync offset                20 Sync/Follow_Up pairs, mean slave-master offset 500.0 ns, last 500.0 ns
+```
+
+A capture with problems:
+
+```
+Results: FAIL (3 passed, 9 failed, 3 not applicable)
+Failed: Header fields / consistency, Sync / Follow_Up / sequence, Sync / Follow_Up / interval, Sync / Follow_Up / two-step Follow_Up, Peer delay / sequence, Peer delay / interval, Peer delay / two-step Follow_Up, Announce / interval, Announce / fields and version
+
+Header fields
+  FAIL  consistency                1 inconsistency in 1 clock identity
+        Sync seq 3: majorSdoId changed from 0 to 1 (majorSdoId: expected 0, got 1)
+
+Sync / Follow_Up
+  FAIL  sequence                   3 Sync, 1 Follow_Up
+        Follow_Up seq 8 from 00:1b:21:ff:fe:aa:bb:cc port 1 does not match outstanding Sync seq 7 (Follow_Up: expected 7, got 8)
+  FAIL  two-step Follow_Up         2 two-step Sync, 0 Follow_Up
+        Sync Follow_Up seq 7 from 00:1b:21:ff:fe:aa:bb:cc port 1: missing within 10 ms
+  ...
+```
+
+Checks that had no traffic to evaluate are shown as `SKIP` (for example peer
+delay in a Sync-only capture), so it is clear what was and was not verified.
+`INFO` rows report measurements and never decide the verdict.  The verdict
+matches the JSON `"result"` field, so `--strict --results` gives both a CI exit
+status and a readable report.  JSON output always includes the same structure
+under `"results"` (`verdict`, `passed`, `failed`, `skipped` and a `checks`
+array) for pipelines.
 
 ## JSON output
 

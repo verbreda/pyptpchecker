@@ -462,6 +462,67 @@ class CliTests(unittest.TestCase):
         # The exchange is reported once while parsing, not again in the table.
         self.assertEqual(stdout.count("propagation delay"), 1)
 
+    def test_results_report(self) -> None:
+        path = self.directory / "results.pcap"
+        write_pcap(
+            path,
+            [
+                (
+                    1.0,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=7,
+                            flags=0x0200,
+                        )
+                    ),
+                ),
+                (
+                    1.001,
+                    ethernet_frame(
+                        ptp_payload(
+                            8,
+                            clock_identity=MASTER,
+                            sequence_id=7,
+                            origin_timestamp_ns=1_000_000_000,
+                        )
+                    ),
+                ),
+                (
+                    1.125,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=9,
+                            flags=0x0200,
+                        )
+                    ),
+                ),
+            ],
+        )
+
+        code, stdout, stderr = _run(["-r", str(path), "--results"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Results: FAIL", stdout)
+        self.assertIn("Failed:", stdout)
+        self.assertIn("Sync / Follow_Up", stdout)
+        self.assertIn("frame parsing", stdout)
+        self.assertIn("expected seq 8, got 9", stdout)
+
+        code, stdout, stderr = _run(["-r", str(path), "--json"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["results"]["verdict"], "fail")
+        self.assertGreaterEqual(data["results"]["failed"], 1)
+        self.assertTrue(
+            any(
+                check["status"] == "fail"
+                for check in data["results"]["checks"]
+            )
+        )
+
     def test_sync_offset_reporting(self) -> None:
         path = self.directory / "sync-offset.pcap"
         write_pcap(

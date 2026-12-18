@@ -56,3 +56,10 @@ Sync offset
 - Discard/flag offset estimates when the capturing clock's timescale is not the
   PTP timescale (e.g. capture base differs from the master by an implausible
   amount), or optionally print the capture clock's raw epoch difference.
+
+Results view
+- Consider making --results the default end-of-run view (with --no-results to
+  keep the one-line summary) after user feedback.
+- Add --only-failed and a --results=json|text selector; include per-clock rows
+  under failed checks when multiple clocks/domains fail.
+- Optionally add machine-readable JUnit XML output for CI dashboards.
