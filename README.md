@@ -171,7 +171,9 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
     --follow-up-timeout MS  two-step Follow_Up timeout (default 10 ms)
     --tolerance PCT     timing deviation tolerance (default 25%)
     --strict            exit with status 1 if any check fails
-    --results           end with a pass/fail checklist of every criterion
+    --results           end with a pass/fail checklist (default: on)
+    --no-results        show the one-line capture summary instead
+    --debug             full errors plus raw counters and timestamp diagnostics
     --show-pdelay       print per-exchange propagation delay / rate ratio
     --show-offset       print per-pair slave-master clock offset
 -j, --json              machine readable JSON output
@@ -495,11 +497,12 @@ capture statistics can still be collected by scripts.
 ## End-of-capture results checklist
 
 The per-clock table is useful while a capture runs, but it repeats a lot of
-`OK` lines and does not make the overall outcome obvious.  `--results` ends the
-run with a checklist that groups the criteria (capture, header fields,
+`OK` lines and does not make the overall outcome obvious.  By default the run
+now ends with a checklist that groups the criteria (capture, header fields,
 Sync/Follow_Up, peer delay, Announce), states **PASS** / **FAIL** / **SKIP**
 for each, lists the failures under the affected check, and separates
-informational measurements from pass/fail criteria.
+informational measurements from pass/fail criteria.  `--no-results` restores
+the previous one-line summary (also suppressed by `--quiet`).
 
 A clean capture:
 
@@ -556,11 +559,39 @@ Sync / Follow_Up
 
 Checks that had no traffic to evaluate are shown as `SKIP` (for example peer
 delay in a Sync-only capture), so it is clear what was and was not verified.
+By default only the first five errors of a failing check are shown; `--debug`
+shows all of them.
 `INFO` rows report measurements and never decide the verdict.  The verdict
-matches the JSON `"result"` field, so `--strict --results` gives both a CI exit
-status and a readable report.  JSON output always includes the same structure
-under `"results"` (`verdict`, `passed`, `failed`, `skipped` and a `checks`
-array) for pipelines.
+matches the JSON `"result"` field, so `--strict` gives both a CI exit status
+and a readable report.  JSON output always includes the same structure under
+`"results"` (`verdict`, `passed`, `failed`, `skipped` and a `checks` array)
+for pipelines.
+
+### Debug diagnostics
+
+`--debug` adds a `Diagnostics` section after the checklist with the raw data
+needed to explain a failure:
+
+```
+Diagnostics
+  capture: 69 frames, 68 PTP, 1 non-PTP, 0 malformed, 0 non-v2, 0 filtered, span 3.000000 s
+  counters: unmatched Pdelay responses 0, unmatched Pdelay follow-ups 0, unparsed Pdelay bodies 0, unmatched Sync follow-ups 0
+
+Per-scope state
+  domain 0 00:1b:21:ff:fe:aa:bb:cc ports 1 (56 TX)
+    sync: 20 Sync, 20 Follow_Up, 19 intervals, 20 two-step, 20 two-step Follow_Up, 19 origin intervals; errors seq 0, timing 0, protocol 0
+    pdelay requester: 3 requests, 3 responses, 3 follow-ups, 2 intervals; errors seq 0, timing 0, protocol 0
+    ...
+Pdelay exchanges (6)
+  seq 0 dom 0 00:1b:21:ff:fe:aa:bb:cc p1 -> 00:1b:21:ff:fe:dd:ee:ff p1 two-step: delay 400.0 ns, rate ratio n/a, t1=1700000000010000500 t2=1700000000010000000 t3=1700000000010000200 t4=1700000000010001500, rtt=1000 ns, turnaround=200 ns
+Sync offsets (20)
+  seq 0 dom 0 master 00:1b:21:ff:fe:aa:bb:cc p1: raw 900.0 ns - correction 0.0 ns - path 400.0 = offset 500.0 ns, t1=1700000000100000000 t2=1700000000100000900
+```
+
+It also prints full Python tracebacks for capture errors and includes the same
+data under `"diagnostics"` in JSON.  This makes it straightforward to check
+the exact timestamps/corrections behind a delay or offset estimate, or to see
+which per-clock/domain state contributed to a failing check.
 
 ## JSON output
 

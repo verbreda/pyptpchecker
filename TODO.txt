@@ -58,8 +58,9 @@ Sync offset
   amount), or optionally print the capture clock's raw epoch difference.
 
 Results view
-- Consider making --results the default end-of-run view (with --no-results to
-  keep the one-line summary) after user feedback.
-- Add --only-failed and a --results=json|text selector; include per-clock rows
-  under failed checks when multiple clocks/domains fail.
+- Add --only-failed to hide passing checks, and a --results=text|json selector.
+- Include per-clock/per-domain rows under failing checks when several scopes
+  fail at once.
 - Optionally add machine-readable JUnit XML output for CI dashboards.
+- --debug: optionally dump packet-level details (per-frame parse results) and
+  bounded capture ring statistics for long live runs.

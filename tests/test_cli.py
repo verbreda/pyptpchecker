@@ -95,8 +95,9 @@ class CliTests(unittest.TestCase):
         self.assertIn("Clock identity: " + format_clock_identity(MASTER), stdout)
         self.assertIn("Sync", stdout)
         self.assertIn("Total", stdout)
-        self.assertIn("PTP messages from 3 clock identities", stdout)
         self.assertIn("1 non-PTP", stdout)
+        self.assertIn("Results: FAIL", stdout)
+        self.assertIn("3 clock identities", stdout)
 
     def test_quiet_output(self) -> None:
         code, stdout, stderr = _run(["-r", str(self.path), "--quiet"])
@@ -462,6 +463,36 @@ class CliTests(unittest.TestCase):
         # The exchange is reported once while parsing, not again in the table.
         self.assertEqual(stdout.count("propagation delay"), 1)
 
+    def test_results_are_default(self) -> None:
+        code, stdout, stderr = _run(["-r", str(self.path)])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Results:", stdout)
+        self.assertIn("Capture", stdout)
+        self.assertIn("Header fields", stdout)
+
+    def test_no_results_restores_summary_line(self) -> None:
+        code, stdout, stderr = _run(["-r", str(self.path), "--no-results"])
+        self.assertEqual(code, 0, stderr)
+        self.assertNotIn("Results:", stdout)
+        self.assertIn("frames in", stdout)
+
+    def test_debug_diagnostics(self) -> None:
+        code, stdout, stderr = _run(["-r", str(self.path), "--debug"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Results:", stdout)
+        self.assertIn("Diagnostics", stdout)
+        self.assertIn("Per-scope state", stdout)
+        self.assertIn("capture:", stdout)
+        self.assertIn("counters:", stdout)
+
+        code, stdout, stderr = _run(["-r", str(self.path), "--json", "--debug"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertIn("diagnostics", data)
+        self.assertIn("scopes", data["diagnostics"])
+        self.assertIn("capture", data["diagnostics"])
+        self.assertIn("checks", data["results"])
+
     def test_results_report(self) -> None:
         path = self.directory / "results.pcap"
         write_pcap(
@@ -572,7 +603,14 @@ class CliTests(unittest.TestCase):
         self.assertIn("slave-master offset", stdout)
         self.assertIn("seq 7", stdout)
         self.assertIn("Sync offset: measured", stdout)
-        self.assertEqual(stdout.count("slave-master offset"), 1)
+        self.assertEqual(
+            sum(
+                1
+                for line in stdout.splitlines()
+                if line.startswith("Offset sync ")
+            ),
+            1,
+        )
 
     def test_sync_sequence_reporting(self) -> None:
         path = self.directory / "sync.pcap"

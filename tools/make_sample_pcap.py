@@ -82,6 +82,15 @@ def ptp_payload(
     ):
         body[10:18] = requesting_clock_id
         body[18:20] = (requesting_port & 0xFFFF).to_bytes(2, "big")
+    if message_type == 11 and body_length >= 30:  # Announce
+        body[10:12] = (37).to_bytes(2, "big")  # currentUtcOffset
+        body[13] = 128  # gmPriority1
+        body[14] = 248  # gmClockClass
+        body[15] = 0xFE  # gmClockAccuracy
+        body[16:18] = (0xFFFF).to_bytes(2, "big")  # variance
+        body[18] = 128  # gmPriority2
+        body[19:27] = clock_id  # grandmasterIdentity
+        body[29] = 0x20  # timeSource
 
     return bytes(header) + bytes(body)
 

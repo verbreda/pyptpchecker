@@ -78,16 +78,16 @@ def _header_detail(clocks: int, errors: int, bad_clocks: int) -> str:
     )
 
 
-def _describe(errors: List[object], limit: int = 5) -> List[str]:
+def _describe(errors: List[object]) -> List[str]:
+    """All error descriptions; the text renderer decides how many to show."""
+
     lines = []
-    for error in errors[:limit]:
+    for error in errors:
         describe = getattr(error, "describe", None)
         if callable(describe):
             lines.append(describe())
         else:
             lines.append(str(error))
-    if len(errors) > limit:
-        lines.append(f"... and {len(errors) - limit} more")
     return lines
 
 

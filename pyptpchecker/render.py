@@ -541,7 +541,25 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
     return "\n".join(line.rstrip() for line in lines).rstrip()
 
 
-def format_results(stats: PtpStats, palette: Optional[Palette] = None) -> str:
+def _result_error_lines(errors: List[str], pal: Palette, debug: bool) -> List[str]:
+    limit = None if debug else 5
+    shown = errors if limit is None else errors[:limit]
+    lines = [
+        pal.red(f"        {error}") for error in shown
+    ]
+    if limit is not None and len(errors) > limit:
+        lines.append(
+            pal.dim(f"        ... and {len(errors) - limit} more (use --debug)")
+        )
+    return lines
+
+
+def format_results(
+    stats: PtpStats,
+    palette: Optional[Palette] = None,
+    *,
+    debug: bool = False,
+) -> str:
     """Render the end-of-capture pass/fail checklist."""
 
     from .results import FAIL, INFO, PASS, SKIP, build_report
@@ -596,11 +614,273 @@ def format_results(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                 f"  {check.detail}"
             )
             lines.append(line.rstrip())
-            for error in check.errors:
+            if check.errors:
                 if check.status == FAIL:
-                    lines.append(pal.red(f"        {error}"))
+                    lines.extend(
+                        _result_error_lines(check.errors, pal, debug)
+                    )
                 else:
-                    lines.append(pal.dim(f"        {error}"))
+                    for error in check.errors:
+                        lines.append(pal.dim(f"        {error}"))
+
+    return "\n".join(lines)
+
+
+def _diagnostics_as_dict(stats: PtpStats) -> Dict[str, Any]:
+    """Raw counters, per-scope state and measurement components for --debug."""
+
+    scopes: List[Dict[str, Any]] = []
+    for (domain, clock), record in stats.clock_records.items():
+        entry: Dict[str, Any] = {
+            "domain": domain,
+            "clock_identity": format_clock_identity(clock),
+            "clock_identity_hex": clock.hex(),
+            "ports": sorted(record.ports),
+            "tx_total": record.total_tx,
+            "last_sequence": {
+                message_type_name(mtype): record.last_sequence[mtype]
+                for mtype in ordered_message_types(record.last_sequence)
+            },
+        }
+        sync = stats.sync_by_domain.get((domain, clock))
+        if sync is not None:
+            entry["sync"] = {
+                "syncs": sync.syncs,
+                "follow_ups": sync.followups,
+                "interval_checks": sync.interval_checks,
+                "two_step_syncs": sync.two_step_syncs,
+                "two_step_follow_ups": sync.two_step_followups,
+                "origin_interval_checks": sync.origin_interval_checks,
+                "sequence_errors": len(sync.errors),
+                "timing_errors": len(sync.timing_errors),
+                "protocol_errors": len(sync.protocol_errors),
+            }
+        pdelay = stats.pdelay_by_domain.get((domain, clock))
+        if pdelay is not None:
+            entry["pdelay_requester"] = {
+                "requests": pdelay.requests,
+                "responses": pdelay.responses,
+                "follow_ups": pdelay.followups,
+                "interval_checks": pdelay.interval_checks,
+                "sequence_errors": len(pdelay.errors),
+                "timing_errors": len(pdelay.timing_errors),
+                "protocol_errors": len(pdelay.protocol_errors),
+            }
+        two_step = stats.pdelay_analyzer.two_step.get((domain, clock))
+        if two_step is not None:
+            entry["pdelay_responder"] = {
+                "responses": two_step.responses,
+                "follow_ups": two_step.followups,
+                "timing_errors": len(two_step.errors),
+            }
+        timestamps = stats.pdelay_analyzer.timestamps.get((domain, clock))
+        if timestamps is not None:
+            entry["pdelay_timestamps"] = {
+                "request_receipt_checks": timestamps.request_receipt_checks,
+                "response_origin_checks": timestamps.response_origin_checks,
+                "errors": len(timestamps.errors),
+            }
+        announce = [
+            {
+                "domain": key[0],
+                "port": key[2],
+                "messages": state.count,
+                "interval_checks": state.interval_checks,
+                "timing_errors": len(state.timing_errors),
+                "protocol_errors": len(state.protocol_errors),
+                "last_log_message_interval": state.last_log_interval,
+                "last_grandmaster_identity": (
+                    format_clock_identity(state.last_gm_identity)
+                    if state.last_gm_identity is not None
+                    else None
+                ),
+                "last_steps_removed": state.last_steps_removed,
+                "last_time_source": state.last_time_source,
+            }
+            for key, state in stats.announce.items()
+            if key[0] == domain and key[1] == clock
+        ]
+        if announce:
+            entry["announce"] = announce
+        scopes.append(entry)
+
+    duration = stats.duration
+    return {
+        "capture": {
+            "frames": stats.frames,
+            "ptp_messages": stats.ptp_messages,
+            "non_ptp": stats.non_ptp,
+            "malformed": stats.malformed,
+            "unsupported_version": stats.unsupported_version,
+            "filtered_domain": stats.filtered_domain,
+            "clock_identities": len(stats.clocks),
+            "domain_records": len(stats.clock_records),
+            "duration_seconds": (
+                round(duration, 6) if duration is not None else None
+            ),
+        },
+        "counters": {
+            "pdelay_unmatched_responses": stats.pdelay_unmatched_responses,
+            "pdelay_unmatched_follow_ups": stats.pdelay_unmatched_followups,
+            "pdelay_unparsed": stats.pdelay_unparsed,
+            "sync_unmatched_follow_ups": stats.sync_unmatched_followups,
+        },
+        "scopes": scopes,
+        "pdelay_exchanges": [
+            _pdelay_measurement_dict(m) for m in stats.pdelay_measurements
+        ],
+        "sync_offsets": [
+            _sync_offset_dict(m) for m in stats.sync_offsets
+        ],
+    }
+
+
+def format_diagnostics(
+    stats: PtpStats, palette: Optional[Palette] = None
+) -> str:
+    """Verbose diagnostic dump used by --debug."""
+
+    pal = palette or Palette(False)
+    data = _diagnostics_as_dict(stats)
+    lines = [pal.bold("Diagnostics")]
+
+    capture = data["capture"]
+    lines.append(
+        f"  capture: {capture['frames']:,} frames, "
+        f"{capture['ptp_messages']:,} PTP, {capture['non_ptp']:,} non-PTP, "
+        f"{capture['malformed']:,} malformed, "
+        f"{capture['unsupported_version']:,} non-v2, "
+        f"{capture['filtered_domain']:,} filtered"
+        + (
+            f", span {capture['duration_seconds']:.6f} s"
+            if capture["duration_seconds"] is not None
+            else ""
+        )
+    )
+    counters = data["counters"]
+    lines.append(
+        "  counters: "
+        f"unmatched Pdelay responses {counters['pdelay_unmatched_responses']}, "
+        f"unmatched Pdelay follow-ups {counters['pdelay_unmatched_follow_ups']}, "
+        f"unparsed Pdelay bodies {counters['pdelay_unparsed']}, "
+        f"unmatched Sync follow-ups {counters['sync_unmatched_follow_ups']}"
+    )
+
+    lines.append("")
+    lines.append(pal.bold("Per-scope state"))
+    for scope in data["scopes"]:
+        ports = ", ".join(str(port) for port in scope["ports"]) or "-"
+        lines.append(
+            f"  domain {scope['domain']} "
+            f"{pal.cyan(scope['clock_identity'])} ports {ports}"
+            f" ({scope['tx_total']:,} TX)"
+        )
+        sync = scope.get("sync")
+        if sync:
+            lines.append(
+                f"    sync: {sync['syncs']} Sync, "
+                f"{sync['follow_ups']} Follow_Up, "
+                f"{sync['interval_checks']} intervals, "
+                f"{sync['two_step_syncs']} two-step, "
+                f"{sync['two_step_follow_ups']} two-step Follow_Up, "
+                f"{sync['origin_interval_checks']} origin intervals; "
+                f"errors seq {sync['sequence_errors']}, "
+                f"timing {sync['timing_errors']}, "
+                f"protocol {sync['protocol_errors']}"
+            )
+        pdelay = scope.get("pdelay_requester")
+        if pdelay:
+            lines.append(
+                f"    pdelay requester: {pdelay['requests']} requests, "
+                f"{pdelay['responses']} responses, "
+                f"{pdelay['follow_ups']} follow-ups, "
+                f"{pdelay['interval_checks']} intervals; "
+                f"errors seq {pdelay['sequence_errors']}, "
+                f"timing {pdelay['timing_errors']}, "
+                f"protocol {pdelay['protocol_errors']}"
+            )
+        responder = scope.get("pdelay_responder")
+        if responder:
+            lines.append(
+                f"    pdelay responder: {responder['responses']} responses, "
+                f"{responder['follow_ups']} follow-ups; "
+                f"timing errors {responder['timing_errors']}"
+            )
+        timestamps = scope.get("pdelay_timestamps")
+        if timestamps:
+            lines.append(
+                f"    pdelay timestamps: "
+                f"{timestamps['request_receipt_checks']} requestReceipt, "
+                f"{timestamps['response_origin_checks']} responseOrigin; "
+                f"errors {timestamps['errors']}"
+            )
+        for announce in scope.get("announce", []):
+            time_source = announce["last_time_source"]
+            time_source_text = (
+                f"{time_source:#04x}" if time_source is not None else "n/a"
+            )
+            lines.append(
+                f"    announce port {announce['port']}: "
+                f"{announce['messages']} messages, "
+                f"{announce['interval_checks']} interval checks, "
+                f"logMessageInterval {announce['last_log_message_interval']}, "
+                f"gm {announce['last_grandmaster_identity']}, "
+                f"stepsRemoved {announce['last_steps_removed']}, "
+                f"timeSource {time_source_text}; "
+                f"errors timing {announce['timing_errors']}, "
+                f"protocol {announce['protocol_errors']}"
+            )
+
+    exchanges = data["pdelay_exchanges"]
+    if exchanges:
+        lines.append("")
+        lines.append(pal.bold(f"Pdelay exchanges ({len(exchanges)})"))
+        for m in exchanges[:50]:
+            delay = (
+                f"{m['propagation_delay_ns']:.1f} ns"
+                if m["propagation_delay_ns"] is not None
+                else "n/a"
+            )
+            ratio = (
+                f"{m['neighbor_rate_ratio']:.9f}"
+                if m["neighbor_rate_ratio"] is not None
+                else "n/a"
+            )
+            lines.append(
+                f"  seq {m['sequence_id']} dom {m['domain']} "
+                f"{m['requester_clock_identity']} p{m['requester_port_number']}"
+                f" -> {m['responder_clock_identity']} "
+                f"p{m['responder_port_number']} "
+                f"{'two-step' if m['two_step'] else 'one-step'}: "
+                f"delay {delay}, rate ratio {ratio}, "
+                f"t1={m['t1_ns']} t2={m['t2_ns']} t3={m['t3_ns']} "
+                f"t4={m['t4_ns']}, rtt={m['round_trip_ns']} ns, "
+                f"turnaround={m['turnaround_ns']} ns"
+            )
+        if len(exchanges) > 50:
+            lines.append(
+                pal.dim(f"  ... and {len(exchanges) - 50} more exchanges")
+            )
+
+    offsets = data["sync_offsets"]
+    if offsets:
+        lines.append("")
+        lines.append(pal.bold(f"Sync offsets ({len(offsets)})"))
+        for m in offsets[:50]:
+            lines.append(
+                f"  seq {m['sequence_id']} dom {m['domain']} "
+                f"master {m['master_clock_identity']} "
+                f"p{m['master_port_number']}: "
+                f"raw {m['raw_offset_ns']:.1f} ns - correction "
+                f"{m['correction_ns']:.1f} ns - path "
+                f"{m['path_delay_ns'] if m['path_delay_ns'] is not None else 'n/a'} "
+                f"= offset {m['offset_ns']:.1f} ns, "
+                f"t1={m['origin_timestamp_ns']} t2={m['sync_timestamp_ns']}"
+            )
+        if len(offsets) > 50:
+            lines.append(
+                pal.dim(f"  ... and {len(offsets) - 50} more offsets")
+            )
 
     return "\n".join(lines)
 
@@ -923,6 +1203,7 @@ def stats_as_dict(
     libpcap: str,
     domains_filter: Optional[List[int]] = None,
     elapsed: Optional[float] = None,
+    debug: bool = False,
 ) -> Dict[str, Any]:
     """Build the machine readable representation used by ``--json``."""
 
@@ -1275,6 +1556,11 @@ def stats_as_dict(
         ),
         "sync_offset": _sync_offset_stats(stats.sync_offsets),
         "results": _results_as_dict(stats),
+        **(
+            {"diagnostics": _diagnostics_as_dict(stats)}
+            if debug
+            else {}
+        ),
         "pdelay_timing": {
             "intervals": stats.pdelay_interval_count,
             "interval_target": stats.pdelay_interval,

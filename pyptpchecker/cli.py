@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from typing import List, Optional, Sequence, Set, Tuple
 
 from . import __version__
@@ -22,6 +23,7 @@ from .ptp import PtpStats, default_ptp_filter
 from .render import (
     Palette,
     dumps,
+    format_diagnostics,
     format_pdelay_measurement,
     format_results,
     format_summary,
@@ -230,10 +232,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "print the end-of-run pass/fail checklist (default: on; use "
+            "--no-results for the one-line summary)"
+        ),
+    )
+    parser.add_argument(
+        "--debug",
         action="store_true",
         help=(
-            "print a pass/fail checklist of every check at the end instead "
-            "of the one-line summary"
+            "show every error and dump raw counters, per-scope state and "
+            "measurement timestamps for diagnosis"
         ),
     )
     parser.add_argument(
@@ -323,6 +334,8 @@ def _render_screen(
     palette: Palette,
     elapsed: float,
     domains: Optional[Set[int]],
+    *,
+    final: bool = True,
 ) -> str:
     lines: List[str] = []
 
@@ -364,9 +377,15 @@ def _render_screen(
             for measurement in recent:
                 lines.append(format_pdelay_measurement(measurement, palette))
 
-    if args.results:
+    show_results = args.debug or (args.results and not args.quiet)
+    if show_results and (final or not _interactive(args, capture)):
         lines.append("")
-        lines.append(format_results(stats, palette))
+        lines.append(
+            format_results(stats, palette, debug=args.debug)
+        )
+        if args.debug and final:
+            lines.append("")
+            lines.append(format_diagnostics(stats, palette))
     elif not args.quiet:
         lines.append("")
         lines.append(
@@ -437,6 +456,7 @@ def _run_live(
                     palette,
                     now - started,
                     domains,
+                    final=False,
                 )
                 sys.stdout.write("\x1b[H\x1b[2J" + screen)
                 sys.stdout.flush()
@@ -606,6 +626,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         libpcap=libpcap_version(),
                         domains_filter=sorted(domains) if domains else None,
                         elapsed=elapsed,
+                        debug=args.debug,
                     )
                 )
             )
@@ -623,9 +644,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     except PcapError as exc:
+        if args.debug:
+            traceback.print_exc()
         _print_error(str(exc), live=bool(args.interface))
         return 1
     except OSError as exc:
+        if args.debug:
+            traceback.print_exc()
         _print_error(str(exc), live=bool(args.interface))
         return 1
     except KeyboardInterrupt:
