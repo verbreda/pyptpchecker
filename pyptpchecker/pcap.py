@@ -20,6 +20,25 @@ PCAP_NETMASK_UNKNOWN = 0xFFFFFFFF
 PCAP_TSTAMP_PRECISION_MICRO = 0
 PCAP_TSTAMP_PRECISION_NANO = 1
 
+# pcap timestamp types (pcap_set_tstamp_type / get).
+PCAP_TSTAMP_HOST = 0
+PCAP_TSTAMP_HOST_LOWPREC = 1
+PCAP_TSTAMP_HOST_HIPREC = 2
+PCAP_TSTAMP_ADAPTER = 3
+PCAP_TSTAMP_ADAPTER_UNSYNCED = 4
+
+TSTAMP_TYPE_NAMES = {
+    PCAP_TSTAMP_HOST: "host",
+    PCAP_TSTAMP_HOST_LOWPREC: "host-lowprec",
+    PCAP_TSTAMP_HOST_HIPREC: "host-hiprec",
+    PCAP_TSTAMP_ADAPTER: "adapter",
+    PCAP_TSTAMP_ADAPTER_UNSYNCED: "adapter-unsynced",
+}
+
+# Return codes from pcap_activate()/pcap_set_tstamp_type().
+PCAP_WARNING_TSTAMP_TYPE_NOTSUP = 3
+PCAP_ERROR_ACTIVATED = -4
+
 # Data link types (values reported by pcap_datalink()).
 DLT_NULL = 0
 DLT_EN10MB = 1
@@ -183,6 +202,32 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
     ]
     lib.pcap_open_live.restype = ctypes.c_void_p
 
+    # pcap_create()/pcap_activate() path: needed to select adapter (NIC)
+    # timestamps and nanosecond precision before activation.  Older libpcap
+    # versions lack these symbols; callers fall back to pcap_open_live().
+    try:
+        lib.pcap_create.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.pcap_create.restype = ctypes.c_void_p
+
+        lib.pcap_set_snaplen.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.pcap_set_snaplen.restype = ctypes.c_int
+        lib.pcap_set_promisc.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.pcap_set_promisc.restype = ctypes.c_int
+        lib.pcap_set_timeout.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.pcap_set_timeout.restype = ctypes.c_int
+        lib.pcap_set_tstamp_type.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.pcap_set_tstamp_type.restype = ctypes.c_int
+        lib.pcap_set_tstamp_precision.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.pcap_set_tstamp_precision.restype = ctypes.c_int
+        lib.pcap_get_tstamp_type.argtypes = [ctypes.c_void_p]
+        lib.pcap_get_tstamp_type.restype = ctypes.c_int
+        lib.pcap_activate.argtypes = [ctypes.c_void_p]
+        lib.pcap_activate.restype = ctypes.c_int
+        lib.pcap_statustostr.argtypes = [ctypes.c_int]
+        lib.pcap_statustostr.restype = ctypes.c_char_p
+    except AttributeError:
+        pass
+
     lib.pcap_close.argtypes = [ctypes.c_void_p]
     lib.pcap_close.restype = None
 
@@ -246,6 +291,27 @@ def _errbuf_text(errbuf: ctypes.Array) -> str:
     return errbuf.value.decode("utf-8", "replace") or "unknown error"
 
 
+def tstamp_type_name(value: int) -> str:
+    """Human readable pcap timestamp type."""
+
+    return TSTAMP_TYPE_NAMES.get(value, f"type-{value}")
+
+
+def _status_text(lib: ctypes.CDLL, status: int) -> str:
+    if hasattr(lib, "pcap_statustostr"):
+        raw = lib.pcap_statustostr(status)
+        if raw:
+            return raw.decode("utf-8", "replace")
+    return f"pcap status {status}"
+
+
+def _handle_error(lib: ctypes.CDLL, handle: int, status: int) -> str:
+    raw = lib.pcap_geterr(handle)
+    if raw:
+        return raw.decode("utf-8", "replace")
+    return _status_text(lib, status)
+
+
 class Capture:
     """An open libpcap handle for a live interface or a savefile."""
 
@@ -263,9 +329,16 @@ class Capture:
         self._closed = False
         self.linktype = lib.pcap_datalink(handle)
         # 0 = microseconds, 1 = nanoseconds (pcap timestamp precision).
-        self.tstamp_precision = 0
+        self.tstamp_precision = PCAP_TSTAMP_PRECISION_MICRO
         if hasattr(lib, "pcap_get_tstamp_precision"):
             self.tstamp_precision = lib.pcap_get_tstamp_precision(handle)
+        # Live timestamp source (-1 = not applicable/unknown).
+        self.tstamp_type = -1
+        self.tstamp_type_requested: Optional[int] = None
+        self.tstamp_fallback = False
+        self.tstamp_warning = ""
+        if not offline and hasattr(lib, "pcap_get_tstamp_type"):
+            self.tstamp_type = lib.pcap_get_tstamp_type(handle)
 
     @classmethod
     def open_offline(cls, path: str) -> "Capture":
@@ -297,11 +370,83 @@ class Capture:
         snaplen: int = 65535,
         promisc: bool = True,
         timeout_ms: int = 500,
+        *,
+        tstamp_type: Optional[int] = None,
+        nano: bool = True,
     ) -> "Capture":
-        """Open a live capture on an interface."""
+        """Open a live capture on an interface.
+
+        Uses the pcap_create()/pcap_activate() API when available so adapter
+        (NIC) timestamps and nanosecond precision can be requested.  With
+        ``tstamp_type=None`` (auto) it tries PCAP_TSTAMP_ADAPTER and falls back
+        to PCAP_TSTAMP_HOST_HIPREC and then the library default.  A live
+        capture never fails just because a timestamp source is unsupported.
+        """
 
         lib = libpcap()
         errbuf = ctypes.create_string_buffer(PCAP_ERRBUF_SIZE)
+        requested = tstamp_type
+
+        if hasattr(lib, "pcap_create") and hasattr(lib, "pcap_activate"):
+            handle = lib.pcap_create(os.fsencode(device), errbuf)
+            if not handle:
+                raise PcapError(
+                    f"cannot create capture on {device!r}: "
+                    f"{_errbuf_text(errbuf)}"
+                )
+
+            def fail(action: str, status: int) -> None:
+                reason = _handle_error(lib, handle, status)
+                lib.pcap_close(handle)
+                raise PcapError(
+                    f"cannot {action} capture on {device!r}: {reason}"
+                )
+
+            for setter, value in (
+                ("pcap_set_snaplen", int(snaplen)),
+                ("pcap_set_promisc", 1 if promisc else 0),
+                ("pcap_set_timeout", int(timeout_ms)),
+            ):
+                if hasattr(lib, setter):
+                    status = getattr(lib, setter)(handle, value)
+                    if status != 0:
+                        fail("configure", status)
+
+            if nano and hasattr(lib, "pcap_set_tstamp_precision"):
+                status = lib.pcap_set_tstamp_precision(
+                    handle, PCAP_TSTAMP_PRECISION_NANO
+                )
+                if status != 0:
+                    nano = False  # keep microsecond precision
+
+            if hasattr(lib, "pcap_set_tstamp_type"):
+                if requested is None or requested == PCAP_TSTAMP_ADAPTER:
+                    candidates = [
+                        PCAP_TSTAMP_ADAPTER,
+                        PCAP_TSTAMP_HOST_HIPREC,
+                    ]
+                else:
+                    candidates = [requested]
+                for candidate in candidates:
+                    if lib.pcap_set_tstamp_type(handle, candidate) == 0:
+                        break
+
+            status = lib.pcap_activate(handle)
+            if status < 0:
+                fail("activate", status)
+
+            capture = cls(handle, lib, os.fspath(device), False)
+            capture.tstamp_type_requested = requested
+            if status > 0:
+                capture.tstamp_warning = _handle_error(lib, handle, status)
+            capture.tstamp_fallback = (
+                requested in (None, PCAP_TSTAMP_ADAPTER)
+                and capture.tstamp_type != PCAP_TSTAMP_ADAPTER
+            )
+            return capture
+
+        # Older libpcap: no pcap_create(); host timestamps, microsecond
+        # precision, exactly the historical behaviour.
         handle = lib.pcap_open_live(
             os.fsencode(device),
             int(snaplen),
@@ -310,12 +455,30 @@ class Capture:
             errbuf,
         )
         if not handle:
-            raise PcapError(f"cannot open interface {device!r}: {_errbuf_text(errbuf)}")
-        return cls(handle, lib, os.fspath(device), False)
+            raise PcapError(
+                f"cannot open interface {device!r}: {_errbuf_text(errbuf)}"
+            )
+        capture = cls(handle, lib, os.fspath(device), False)
+        capture.tstamp_type_requested = requested
+        return capture
 
     @property
     def datalink_name(self) -> str:
         return linktype_name(self.linktype)
+
+    @property
+    def tstamp_type_name(self) -> str:
+        if self.tstamp_type < 0:
+            return "n/a"
+        return tstamp_type_name(self.tstamp_type)
+
+    @property
+    def tstamp_precision_name(self) -> str:
+        return (
+            "ns"
+            if self.tstamp_precision == PCAP_TSTAMP_PRECISION_NANO
+            else "us"
+        )
 
     def error(self) -> str:
         """Return the last libpcap error message for this handle."""

@@ -13,6 +13,10 @@ from typing import List, Optional, Sequence, Set, Tuple
 from . import __version__
 from .config import AnalysisConfig
 from .pcap import (
+    PCAP_TSTAMP_ADAPTER,
+    PCAP_TSTAMP_HOST,
+    PCAP_TSTAMP_HOST_HIPREC,
+    PCAP_TSTAMP_HOST_LOWPREC,
     Capture,
     EndOfCapture,
     PcapError,
@@ -33,6 +37,15 @@ from .render import (
 )
 
 PROGRAM = "pyptpchecker"
+
+# --tstamp-type name -> libpcap timestamp type (None = adapter then fallback).
+TSTAMP_TYPES = {
+    "auto": None,
+    "adapter": PCAP_TSTAMP_ADAPTER,
+    "host": PCAP_TSTAMP_HOST,
+    "host-hiprec": PCAP_TSTAMP_HOST_HIPREC,
+    "host-lowprec": PCAP_TSTAMP_HOST_LOWPREC,
+}
 
 
 def _non_negative_int(text: str) -> int:
@@ -181,6 +194,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not enable promiscuous mode for live capture",
     )
     parser.add_argument(
+        "--tstamp-type",
+        choices=sorted(TSTAMP_TYPES),
+        default="auto",
+        help=(
+            "live capture timestamp source: auto tries NIC/adapter timestamps "
+            "then hi-res host timestamps; adapter forces NIC timestamps; "
+            "host/host-hiprec/host-lowprec force host clocks (default: auto)"
+        ),
+    )
+    parser.add_argument(
         "--timeout",
         metavar="MS",
         type=_positive_int,
@@ -322,9 +345,16 @@ def _source_line(capture: Capture, palette: Palette) -> str:
             f"Source: {palette.cyan(capture.source)} "
             f"(savefile, {capture.datalink_name})"
         )
+    details = f"live capture, {capture.datalink_name}"
+    name = getattr(capture, "tstamp_type_name", None)
+    precision = getattr(capture, "tstamp_precision_name", None)
+    if name and name != "n/a":
+        details += f", timestamps {name}/{precision}"
+        if getattr(capture, "tstamp_fallback", False):
+            details += "; hardware timestamps unavailable"
     return (
         f"Source: {palette.cyan(capture.source)} "
-        f"(live capture, {capture.datalink_name})"
+        f"({details})"
     )
 
 
@@ -503,6 +533,13 @@ def _source_dict(capture: Capture, args: argparse.Namespace) -> dict:
         info = {
             "interface": capture.source,
             "promiscuous": not args.no_promisc,
+            "timestamp_type": getattr(capture, "tstamp_type_name", None),
+            "timestamp_precision": getattr(
+                capture, "tstamp_precision_name", None
+            ),
+            "timestamp_fallback": getattr(
+                capture, "tstamp_fallback", False
+            ),
         }
     info.update(
         {
@@ -570,6 +607,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 snaplen=args.snaplen,
                 promisc=not args.no_promisc,
                 timeout_ms=args.timeout,
+                tstamp_type=TSTAMP_TYPES[args.tstamp_type],
             )
 
         # Print each completed Pdelay exchange as it is analyzed, unless the

@@ -40,9 +40,9 @@ CLI / UX
   emit JUnit XML for CI dashboards.
 
 Pdelay / offset measurements
-- Request hardware/NIC timestamps for live capture (pcap_create +
-  pcap_set_tstamp_type(ADAPTER) and NANO precision) with host-timestamp
-  fallback; savefile nanosecond precision is already supported.
+- Offer adapter-unsynced timestamps (PCAP_TSTAMP_ADAPTER_UNSYNCED) as an
+  explicit opt-in with an epoch-offset warning; auto mode only uses
+  host-synchronised adapter timestamps.
 - Detect non-requester capture viewpoints (mirror/SPAN) and mark delay/offset
   estimates unavailable instead of reporting inflated values.
 - Add one-step Sync offset support (originTimestamp carried in the Sync

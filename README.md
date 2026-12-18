@@ -164,6 +164,7 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
 -f, --filter EXPR       custom BPF capture filter
     --snaplen N         live capture snapshot length (default 65535)
     --no-promisc        do not enable promiscuous mode
+    --tstamp-type TYPE  live timestamps: auto|adapter|host|host-hiprec|host-lowprec
     --timeout MS        live read timeout in milliseconds (default 500)
     --interval SECONDS  live display refresh interval (default 1.0; 0 = off)
     --sync-interval S   expected Sync interval in seconds (default 0.125)
@@ -183,7 +184,17 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
 -V, --version           show version
 ```
 
-For live captures, the table refreshes every second when stdout is a
+For live captures, `pyptpchecker` opens the interface with
+`pcap_create()`/`pcap_activate()` and requests **adapter (NIC) timestamps**
+with **nanosecond precision** (`--tstamp-type auto`).  If the adapter does not
+support hardware timestamps it falls back to hi-res host timestamps and then
+to the libpcap default; `--tstamp-type adapter|host|host-hiprec|host-lowprec`
+forces a specific source.  The chosen source is shown in the source line and
+in JSON (`timestamp_type`, `timestamp_precision`, `timestamp_fallback`), which
+matters for the sub-microsecond Pdelay/offset estimates.  Older libpcap
+versions without `pcap_create()` use `pcap_open_live()` with host timestamps.
+
+The table refreshes every second when stdout is a
 terminal.  When output is redirected, the table is printed once when the
 capture stops.  The default kernel filter covers untagged and VLAN-tagged
 PTP on Ethernet, SLL and SLL2 link types; if it cannot be installed,
@@ -406,7 +417,8 @@ delay is a few hundred nanoseconds.  The same applies to the synthetic
 
 To measure sub-microsecond propagation delay you need `t1`/`t4` from the
 requester's hardware clock, e.g. a capture taken on the requester with
-hardware/NIC timestamps (`tcpdump -j adapter`, or `SO_TIMESTAMPING`) and
+hardware/NIC timestamps (`tcpdump -j adapter`, `SO_TIMESTAMPING`, or
+`pyptpchecker -i ...`, which requests adapter/ns timestamps by default) and
 nanosecond timestamp resolution.  Savefiles written with nanosecond
 precision are read at full resolution (libpcap timestamp precision is
 negotiated automatically).  With ordinary software capture timestamps,

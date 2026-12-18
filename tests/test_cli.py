@@ -1152,6 +1152,57 @@ class CliTests(unittest.TestCase):
         self.assertTrue(fake.filters)
         self.assertTrue(fake.closed)
 
+    def test_live_timestamp_source_reporting(self) -> None:
+        frame = Packet(
+            timestamp=1.0,
+            data=ethernet_frame(ptp_payload(0, clock_identity=MASTER)),
+            wire_len=60,
+        )
+
+        class FakeCapture:
+            offline = False
+            source = "fake0"
+            linktype = DLT_EN10MB
+            datalink_name = "EN10MB"
+            tstamp_type_name = "adapter"
+            tstamp_precision_name = "ns"
+            tstamp_fallback = False
+
+            def __init__(self) -> None:
+                self.frames = [frame]
+
+            def set_filter(self, expression: str) -> None:
+                pass
+
+            def next_packet(self):
+                if not self.frames:
+                    raise KeyboardInterrupt
+                return self.frames.pop(0)
+
+            def close(self) -> None:
+                pass
+
+        fake = FakeCapture()
+        with mock.patch(
+            "pyptpchecker.cli.Capture.open_live", return_value=fake
+        ):
+            code, stdout, stderr = _run(
+                ["-i", "fake0", "--count", "1", "--json"]
+            )
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["source"]["timestamp_type"], "adapter")
+        self.assertEqual(data["source"]["timestamp_precision"], "ns")
+        self.assertFalse(data["source"]["timestamp_fallback"])
+
+        fake = FakeCapture()
+        with mock.patch(
+            "pyptpchecker.cli.Capture.open_live", return_value=fake
+        ):
+            code, stdout, stderr = _run(["-i", "fake0", "--count", "1"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("timestamps adapter/ns", stdout)
+
     def test_live_capture_stops_cleanly_on_ctrl_c(self) -> None:
         frames = [
             Packet(
