@@ -2,65 +2,72 @@ TODO / future improvements
 ==========================
 
 Scope and profiles
-- Add explicit --profile selection (802.1as-gptp, ieee1588-l2-pdelay, custom).
-- Optionally enforce/validate expected majorSdoId per profile (802.1AS uses 1).
-- Add optional checks for Announce/Signaling intervals and BMCA-relevant fields.
-- Support PTP over UDP/IPv4/IPv6 (separate parser/profile; currently out of scope).
+- Add --profile selection (802.1as-gptp, ieee1588-l2-pdelay, custom) and
+  enforce profile-specific expectations (for example majorSdoId 1 for
+  802.1AS).
+- Add Signaling message checks (interval TLVs) and optional BMCA/Announce
+  quality-field validation; Announce interval and field stability are already
+  checked.
+- Support PTP over UDP/IPv4/IPv6 as a separate parser/profile (currently out
+  of scope: layer-2 EtherType 0x88F7 only).
 
 Analysis architecture
-- Finish separating parsing/analyzers/rendering with a common CheckResult/Finding model.
-- Make analyzers pluggable (register by profile/message type) so new checks are isolated.
-- Expose a stable library API: analyze_packets()/analyze_capture() returning a report object.
-- Unify table/JSON rendering from the same report/check-section structure.
+- Make analyzers pluggable/registered by profile and message type instead of
+  being hard-coded in PtpStats.
+- Export the library API from the package (analyze_packets/analyze_capture)
+  and return a report object (PtpStats + ResultReport) rather than raw stats.
+- Finish unifying text/JSON rendering on the shared CheckResult/ResultReport
+  model; render.py still formats the per-clock table and JSON separately.
 
 Validation / correctness
-- Derive nominal intervals from 802.1AS Signaling TLVs when present.
-- Add BMCA-state awareness (master/slave role changes) and multi-domain clock-port semantics.
-- Distinguish observed RX vs inferred RX; optionally support local observer port identity.
-- Add configurable peer-mismatch policy (warn vs fail) for redundant Pdelay paths.
-- Add checks for correctionField sanity and timestamp wrap/negative-delta edge cases.
-- Validate messageLength/body lengths per message type more strictly.
-- Handle pcapng interface/link-type metadata more fully for mixed-link captures.
+- Validate messageLength/body length per message type more strictly (partial
+  checks exist for Announce and Pdelay bodies).
+- Add correctionField sanity and negative-delta checks on top of the existing
+  48-bit timestamp wrap handling.
+- Add a configurable peer-mismatch policy (fail vs warn) for redundant Pdelay
+  paths.
+- Distinguish observed RX from inferred RX, optionally using a configured
+  local observer port identity.
+- Handle pcapng mixed-linktype/interface metadata more fully.
 
 CLI / UX
-- Add --fail-on {any,protocol,sequence,timing,header} selection for CI.
-- Add machine-readable JSON schema version and stable field documentation.
-- Add CSV/NDJSON output modes for pipelines.
-- Add quiet/summary-only mode and per-clock/domain filters.
+- Add --fail-on {any,protocol,sequence,timing,header,announce} for selective
+  CI gating (--strict currently gates on all checks).
+- Add per-clock and per-port filters, and a --summary-only mode (--quiet,
+  --no-results and --domain already exist).
+- Add CSV/NDJSON output modes plus JSON schema versioning and stable field
+  documentation.
+- Results view: add --only-failed; consider a --results-format text|json
+  selector and per-clock/per-domain rows under failing checks; optionally
+  emit JUnit XML for CI dashboards.
 
-Performance / quality
-- Stream large pcaps with lower memory overhead (bounded pending state is present; add metrics).
-- Add fuzz tests for malformed/truncated/VLAN/SLL packets.
-- Add benchmark captures and regression tests for multi-master/multi-domain setups.
-- Package release automation (CI, lint, type checks, wheels).
+Pdelay / offset measurements
+- Request hardware/NIC timestamps for live capture (pcap_create +
+  pcap_set_tstamp_type(ADAPTER) and NANO precision) with host-timestamp
+  fallback; savefile nanosecond precision is already supported.
+- Detect non-requester capture viewpoints (mirror/SPAN) and mark delay/offset
+  estimates unavailable instead of reporting inflated values.
+- Add one-step Sync offset support (originTimestamp carried in the Sync
+  itself, without a Follow_Up).
+- Let the user supply the local/slave port identity so offsets are attributed
+  to a clock port rather than "the capturing host".
+- Flag or discard offsets when the capture clock is not on the master's
+  timescale, or optionally show the raw capture-clock epoch difference.
+- Use Pdelay_Req originTimestamp for the rate ratio when it is populated
+  (802.1AS zeroes it) and only when its timescale matches the capture clock.
+- Report per-path delay/offset history and min/median/max percentiles; expose
+  a Prometheus/metrics mode.
 
-Pdelay measurements
-- Calibrate t1/t4 using hardware/NIC timestamps where available instead of
-  capture timestamps, to remove capture latency from the delay estimate.
-- Report per-path history/percentiles (min/median/max) and asymmetry
-  estimates; expose a Prometheus/metrics mode.
-- Consider using Pdelay_Req originTimestamp when populated (802.1AS leaves it
-  zero) for rate-ratio estimation instead of capture timestamps.
+Memory / performance / quality
+- Bound or age out stored measurement histories (PdelayMeasurement and
+  SyncOffsetMeasurement lists currently grow for the whole capture); expose
+  metrics for pending state and long live runs.
+- Add fuzz tests for malformed/truncated/VLAN/SLL/SLL2 frames and for the
+  pcap/pcapng readers.
+- Add benchmark captures and performance regression tests; multi-master and
+  multi-domain correctness tests already exist.
+- Add release automation (CI for tests/lint/type checks, wheel publishing).
 
-Pdelay measurement accuracy
-- Request hardware/NIC timestamps for live capture too (pcap_create +
-  pcap_set_tstamp_type(ADAPTER) and pcap_set_tstamp_precision(NANO)),
-  falling back to host timestamps when unsupported.
-- Detect non-requester capture viewpoints (mirror/SPAN) and mark estimates as
-  unavailable rather than reporting inflated values.
-
-Sync offset
-- Handle one-step Sync (originTimestamp in the Sync itself) without a Follow_Up.
-- Let the user supply the local/slave port identity so offsets can be attributed
-  to a specific clock port instead of "the capturing host".
-- Discard/flag offset estimates when the capturing clock's timescale is not the
-  PTP timescale (e.g. capture base differs from the master by an implausible
-  amount), or optionally print the capture clock's raw epoch difference.
-
-Results view
-- Add --only-failed to hide passing checks, and a --results=text|json selector.
-- Include per-clock/per-domain rows under failing checks when several scopes
-  fail at once.
-- Optionally add machine-readable JUnit XML output for CI dashboards.
-- --debug: optionally dump packet-level details (per-frame parse results) and
-  bounded capture ring statistics for long live runs.
+Debug / diagnostics
+- --debug: optionally dump per-frame parse results and bounded ring statistics
+  for long live captures (current diagnostics are aggregate).
