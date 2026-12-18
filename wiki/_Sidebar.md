@@ -13,4 +13,6 @@
 Repository:
 [Source](https://github.com/verbreda/pyptpchecker) ·
 [Issues](https://github.com/verbreda/pyptpchecker/issues) ·
-[Changelog](https://github.com/verbreda/pyptpchecker/blob/main/CHANGELOG.md)
+[Changelog](https://github.com/verbreda/pyptpchecker/blob/main/CHANGELOG.md) ·
+[Contributing](https://github.com/verbreda/pyptpchecker/blob/main/CONTRIBUTING.md) ·
+[Security](https://github.com/verbreda/pyptpchecker/blob/main/SECURITY.md)

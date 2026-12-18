@@ -40,6 +40,12 @@ pyptpchecker -r samples/gptp-sample.pcap
 - [[Development]] — architecture, tests, lint/type checks, samples
 - [[Release-Process]] — versioning, CI, PyPI trusted publishing
 
-The repository `README.md` remains the canonical long-form reference;
-[CHANGELOG.md](https://github.com/verbreda/pyptpchecker/blob/main/CHANGELOG.md)
-lists changes per release.
+The repository `README.md` remains the canonical long-form reference.
+Project documents:
+
+- [README](https://github.com/verbreda/pyptpchecker/blob/main/README.md)
+- [CHANGELOG](https://github.com/verbreda/pyptpchecker/blob/main/CHANGELOG.md)
+- [CONTRIBUTING](https://github.com/verbreda/pyptpchecker/blob/main/CONTRIBUTING.md)
+- [RELEASING](https://github.com/verbreda/pyptpchecker/blob/main/RELEASING.md)
+- [SECURITY](https://github.com/verbreda/pyptpchecker/blob/main/SECURITY.md)
+- [TODO](https://github.com/verbreda/pyptpchecker/blob/main/TODO.txt) (future work)
