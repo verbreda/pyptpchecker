@@ -462,6 +462,57 @@ class CliTests(unittest.TestCase):
         # The exchange is reported once while parsing, not again in the table.
         self.assertEqual(stdout.count("propagation delay"), 1)
 
+    def test_sync_offset_reporting(self) -> None:
+        path = self.directory / "sync-offset.pcap"
+        write_pcap(
+            path,
+            [
+                (
+                    10.000001,
+                    ethernet_frame(
+                        ptp_payload(
+                            0,
+                            clock_identity=MASTER,
+                            sequence_id=7,
+                            flags=0x0200,
+                        )
+                    ),
+                ),
+                (
+                    10.001,
+                    ethernet_frame(
+                        ptp_payload(
+                            8,
+                            clock_identity=MASTER,
+                            sequence_id=7,
+                            origin_timestamp_ns=10_000_000_000,
+                        )
+                    ),
+                ),
+            ],
+        )
+
+        code, stdout, stderr = _run(["-r", str(path), "--json"])
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["sync_offset"]["count"], 1)
+        self.assertAlmostEqual(
+            data["sync_offset"]["last_offset_ns"], 1000.0, places=3
+        )
+        clocks = {entry["clock_identity"]: entry for entry in data["clocks"]}
+        master = clocks[format_clock_identity(MASTER)]
+        self.assertEqual(master["sync_offset"]["count"], 1)
+        exchange = master["sync_offset"]["exchanges"][0]
+        self.assertEqual(exchange["offset_ns"], 1000.0)
+        self.assertIsNone(exchange["path_delay_ns"])
+
+        code, stdout, stderr = _run(["-r", str(path), "--show-offset"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("slave-master offset", stdout)
+        self.assertIn("seq 7", stdout)
+        self.assertIn("Sync offset: measured", stdout)
+        self.assertEqual(stdout.count("slave-master offset"), 1)
+
     def test_sync_sequence_reporting(self) -> None:
         path = self.directory / "sync.pcap"
         write_pcap(

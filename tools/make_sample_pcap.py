@@ -29,6 +29,14 @@ FOLLOW_UP_DELAY = 0.000002
 TURNAROUND_NS = 200
 PDELAY_DELAY_NS = (1_000 - TURNAROUND_NS) // 2
 
+# The capture clock (slave) is 500 ns ahead of the master clock, so the
+# Sync/Follow_Up offset estimate should come out at +500 ns once the 400 ns
+# path delay is removed.
+BASE_SECONDS = 1_700_000_000.0
+BASE_NS = 1_700_000_000 * 1_000_000_000
+CAPTURE_CLOCK_OFFSET_NS = 500
+PATH_DELAY = 0.000000400
+
 BODY_LENGTHS: Dict[int, int] = {
     0: 10, 1: 10, 2: 20, 3: 20, 8: 10,
     9: 10, 10: 20, 11: 30, 12: 6, 13: 14,
@@ -94,24 +102,27 @@ def ethernet_frame(
     return frame + payload
 
 
-def write_pcap(path: Path, frames: List[Tuple[float, bytes]]) -> None:
+def write_pcap(path: Path, frames: List[Tuple[int, bytes]]) -> None:
+    """Write a nanosecond-precision libpcap savefile.
+
+    Timestamps are integer nanoseconds since the Unix epoch; using integers
+    avoids the ~0.5 us float rounding that a 1.7e9 second base would impose.
+    """
+
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as handle:
-        handle.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
-        for timestamp, frame in sorted(frames, key=lambda item: item[0]):
-            seconds = int(timestamp)
-            microseconds = int(round((timestamp - seconds) * 1_000_000))
-            if microseconds >= 1_000_000:
-                seconds += 1
-                microseconds -= 1_000_000
+        # 0xA1B23C4D = nanosecond-resolution pcap magic.
+        handle.write(struct.pack("<IHHiIII", 0xA1B23C4D, 2, 4, 0, 0, 65535, 1))
+        for timestamp_ns, frame in sorted(frames, key=lambda item: item[0]):
+            seconds, nanoseconds = divmod(timestamp_ns, 1_000_000_000)
             handle.write(
-                struct.pack("<IIII", seconds, microseconds, len(frame), len(frame))
+                struct.pack("<IIII", seconds, nanoseconds, len(frame), len(frame))
             )
             handle.write(frame)
 
 
-def build_sample() -> List[Tuple[float, bytes]]:
-    frames: List[Tuple[float, bytes]] = []
+def build_sample() -> List[Tuple[int, bytes]]:
+    frames: List[Tuple[int, bytes]] = []
 
     def add(
         timestamp: float,
@@ -130,7 +141,9 @@ def build_sample() -> List[Tuple[float, bytes]]:
     ) -> None:
         frames.append(
             (
-                timestamp,
+                BASE_NS
+                + round(timestamp * 1_000_000_000)
+                + CAPTURE_CLOCK_OFFSET_NS,
                 ethernet_frame(
                     ptp_payload(
                         message_type,
@@ -170,17 +183,17 @@ def build_sample() -> List[Tuple[float, bytes]]:
     )
 
     # --- Sync + Follow_Up every 125 ms --------------------------------
-    start_ns = 1_700_000_000 * 1_000_000_000
+    start_ns = BASE_NS
     for index in range(20):
         timestamp = 0.100 + index * 0.125
-        origin_ns = start_ns + round(index * 0.125 * 1_000_000_000)
+        origin_ns = start_ns + round(timestamp * 1_000_000_000)
         tags: Sequence[int] = ()
         if index in (16, 17):
             tags = (100,)
         elif index == 18:
             tags = (200, 100)
         add(
-            timestamp,
+            timestamp + PATH_DELAY,
             MASTER_MAC,
             MASTER_ID,
             0,  # Sync
@@ -190,7 +203,7 @@ def build_sample() -> List[Tuple[float, bytes]]:
             origin_timestamp_ns=origin_ns,
         )
         add(
-            timestamp + 0.001,
+            timestamp + PATH_DELAY + 0.001,
             MASTER_MAC,
             MASTER_ID,
             8,  # Follow_Up
@@ -201,9 +214,9 @@ def build_sample() -> List[Tuple[float, bytes]]:
 
     # --- peer delay exchange, master initiates, every second ----------
     for index in range(3):
-        timestamp = 0.200 + index
+        timestamp = 0.010 + index
         response_ns = (
-            start_ns + 200_000_000 + index * 1_000_000_000
+            start_ns + 10_000_000 + index * 1_000_000_000
         )
         add(
             timestamp,
@@ -234,9 +247,9 @@ def build_sample() -> List[Tuple[float, bytes]]:
 
     # --- peer delay exchange, slave initiates, every second -----------
     for index in range(3):
-        timestamp = 0.300 + index
+        timestamp = 0.020 + index
         response_ns = (
-            start_ns + 300_000_000 + index * 1_000_000_000
+            start_ns + 20_000_000 + index * 1_000_000_000
         )
         add(
             timestamp,
@@ -288,7 +301,12 @@ def build_sample() -> List[Tuple[float, bytes]]:
 
     # --- unrelated traffic --------------------------------------------
     arp_like = PTP_DST + SLAVE_MAC + struct.pack("!H", ETHERTYPE_IPV4)
-    frames.append((2.800, arp_like + b"\x00" * 46))
+    frames.append(
+        (
+            BASE_NS + 2_800_000_000 + CAPTURE_CLOCK_OFFSET_NS,
+            arp_like + b"\x00" * 46,
+        )
+    )
     return frames
 
 

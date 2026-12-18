@@ -24,6 +24,7 @@ from .render import (
     dumps,
     format_pdelay_measurement,
     format_summary,
+    format_sync_offset,
     format_table,
     stats_as_dict,
 )
@@ -235,6 +236,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--show-offset",
+        action="store_true",
+        help=(
+            "print the estimated slave-master clock offset for each matched "
+            "Sync/Follow_Up pair"
+        ),
+    )
+    parser.add_argument(
         "-j",
         "--json",
         action="store_true",
@@ -327,6 +336,14 @@ def _render_screen(
 
     lines.append(format_table(stats, palette))
 
+    if args.show_offset and _interactive(args, capture):
+        recent_offsets = stats.sync_offsets[-10:]
+        if recent_offsets:
+            lines.append("")
+            lines.append(palette.bold("Recent Sync offsets"))
+            for measurement in recent_offsets:
+                lines.append(format_sync_offset(measurement, palette))
+
     if args.show_pdelay and _interactive(args, capture):
         # Offline and redirected live runs print each exchange as it is
         # analyzed.  The interactive live view redraws the screen, so it
@@ -361,7 +378,12 @@ def _run_offline(capture: Capture, stats: PtpStats, args: argparse.Namespace) ->
                 # Offline reads should reach EndOfCapture instead; break
                 # rather than spin if a back end reports a timeout.
                 break
-            stats.add_frame(packet.data, capture.linktype, packet.timestamp)
+            stats.add_frame(
+                packet.data,
+                capture.linktype,
+                packet.timestamp,
+                packet.timestamp_ns,
+            )
             if args.count and stats.ptp_messages >= args.count:
                 break
     except EndOfCapture:
@@ -385,7 +407,12 @@ def _run_live(
         while True:
             packet = capture.next_packet()
             if packet is not None:
-                stats.add_frame(packet.data, capture.linktype, packet.timestamp)
+                stats.add_frame(
+                packet.data,
+                capture.linktype,
+                packet.timestamp,
+                packet.timestamp_ns,
+            )
                 if args.count and stats.ptp_messages >= args.count:
                     break
 
@@ -514,6 +541,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(format_pdelay_measurement(measurement, palette))
 
             stats.pdelay_analyzer.on_measurement = _report_measurement
+
+        if (
+            args.show_offset
+            and not args.json
+            and not _interactive(args, capture)
+        ):
+            def _report_offset(measurement) -> None:
+                print(format_sync_offset(measurement, palette))
+
+            stats.sync_analyzer.on_offset = _report_offset
 
         if args.filter:
             capture.set_filter(args.filter)

@@ -22,10 +22,35 @@ from .common import timestamp_delta_ns
 class PendingSync:
     sequence: int
     timestamp: float
+    timestamp_ns: int = 0
     port_number: int = 1
     two_step: bool = False
     followup_seen: bool = False
     timeout_reported: bool = False
+
+
+@dataclass
+class SyncOffsetMeasurement:
+    """Slave-minus-master clock offset estimate for one Sync/Follow_Up pair.
+
+    offset = t2 - t1 - correction - pathDelay, where
+      t1 = preciseOriginTimestamp of the Follow_Up (master clock)
+      t2 = capture timestamp of the Sync (observer/slave clock)
+    The path delay comes from the matching peer-delay measurement when one is
+    available; otherwise the raw offset (including the path delay) is shown.
+    """
+
+    domain: int
+    clock_identity: bytes
+    port_number: int
+    sequence_id: int
+    sync_timestamp_ns: int
+    origin_timestamp_ns: int
+    correction_ns: float
+    raw_offset_ns: float
+    path_delay_ns: Optional[float] = None
+    offset_ns: Optional[float] = None
+    path_delay_used: bool = False
 
 
 @dataclass
@@ -43,14 +68,23 @@ class SyncState:
     origin_interval_checks: int = 0
     last_follow_up_origin_by_port: Dict[int, int] = field(default_factory=dict)
     protocol_errors: List[ProtocolError] = field(default_factory=list)
+    offsets: List[SyncOffsetMeasurement] = field(default_factory=list)
 
 
 class SyncAnalyzer:
-    def __init__(self, config: AnalysisConfig) -> None:
+    def __init__(
+        self,
+        config: AnalysisConfig,
+        path_delay_lookup=None,
+        on_offset=None,
+    ) -> None:
         self.config = config
         # Keyed by (domain, clock_identity) to support multi-domain captures.
         self.states: Dict[Tuple[int, bytes], SyncState] = {}
         self.unmatched_followups = 0
+        # path_delay_lookup(domain, master_clock, before_ns) -> delay or None.
+        self.path_delay_lookup = path_delay_lookup
+        self.on_offset = on_offset
 
     def observe(
         self,
@@ -58,7 +92,10 @@ class SyncAnalyzer:
         timestamp: float,
         previous_sequence: Optional[int],
         previous_timestamp: Optional[float],
+        timestamp_ns: Optional[int] = None,
     ) -> None:
+        if timestamp_ns is None:
+            timestamp_ns = round(timestamp * 1_000_000_000)
         message_type = message.message_type
         if message_type == SYNC:
             key = (message.domain, message.clock_identity)
@@ -69,6 +106,7 @@ class SyncAnalyzer:
                 PendingSync(
                     sequence=message.sequence_id,
                     timestamp=timestamp,
+                    timestamp_ns=timestamp_ns,
                     port_number=message.port_number,
                     two_step=message.two_step,
                 )
@@ -143,9 +181,12 @@ class SyncAnalyzer:
             None,
         )
         if matched is not None:
+            duplicate = matched.followup_seen
             matched.followup_seen = True
             if matched.two_step:
                 state.two_step_followups += 1
+                if not duplicate:
+                    self._measure_offset(message, matched, state)
                 latency = timestamp - matched.timestamp
                 if not matched.timeout_reported and (
                     latency < 0
@@ -195,6 +236,46 @@ class SyncAnalyzer:
                 source_port_number=message.port_number,
             )
         )
+
+    def _measure_offset(
+        self,
+        message: PtpMessage,
+        matched: PendingSync,
+        state: SyncState,
+    ) -> None:
+        origin_ns = message.origin_timestamp_ns
+        # A zero preciseOriginTimestamp means the field was not populated.
+        if not origin_ns:
+            return
+        sync_timestamp_ns = matched.timestamp_ns or round(
+            matched.timestamp * 1_000_000_000
+        )
+        correction_ns = message.correction_field_ns
+        raw_offset_ns = float(sync_timestamp_ns - origin_ns - correction_ns)
+        measurement = SyncOffsetMeasurement(
+            domain=message.domain,
+            clock_identity=message.clock_identity,
+            port_number=message.port_number,
+            sequence_id=message.sequence_id,
+            sync_timestamp_ns=sync_timestamp_ns,
+            origin_timestamp_ns=origin_ns,
+            correction_ns=correction_ns,
+            raw_offset_ns=raw_offset_ns,
+        )
+        delay = None
+        if self.path_delay_lookup is not None:
+            delay = self.path_delay_lookup(
+                message.domain, message.clock_identity, sync_timestamp_ns
+            )
+        if delay is not None:
+            measurement.path_delay_ns = delay
+            measurement.path_delay_used = True
+            measurement.offset_ns = raw_offset_ns - delay
+        else:
+            measurement.offset_ns = raw_offset_ns
+        state.offsets.append(measurement)
+        if self.on_offset is not None:
+            self.on_offset(measurement)
 
     def _check_follow_up_origin(
         self, state: SyncState, message: PtpMessage, timestamp: float

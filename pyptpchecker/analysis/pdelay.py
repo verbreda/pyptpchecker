@@ -25,6 +25,7 @@ class PendingPdelay:
     sequence: int
     timestamp: float
     request_timestamp: float = 0.0
+    request_timestamp_ns: int = 0
     request_ingress_ns: Optional[int] = None  # not available from wire; placeholder
     response_seen: bool = False
     followup_seen: bool = False
@@ -33,6 +34,7 @@ class PendingPdelay:
     response_two_step: Optional[bool] = None
     response_receipt_timestamp_ns: Optional[int] = None
     response_timestamp: Optional[float] = None
+    response_timestamp_ns: Optional[int] = None
     response_correction_ns: float = 0.0
     followup_correction_ns: float = 0.0
     response_origin_timestamp_ns: Optional[int] = None
@@ -129,8 +131,11 @@ class PdelayAnalyzer:
         timestamp: float,
         previous_sequence: Optional[int],
         previous_timestamp: Optional[float],
+        timestamp_ns: Optional[int] = None,
     ) -> None:
-        self._check_sequence(message, timestamp, previous_sequence)
+        if timestamp_ns is None:
+            timestamp_ns = round(timestamp * 1_000_000_000)
+        self._check_sequence(message, timestamp, previous_sequence, timestamp_ns)
         self._check_two_step(message, timestamp)
         self._check_timestamp_progression(message, timestamp)
         self._check_interval(message, timestamp, previous_timestamp)
@@ -140,6 +145,7 @@ class PdelayAnalyzer:
         message: PtpMessage,
         timestamp: float,
         previous_sequence: Optional[int],
+        timestamp_ns: int,
     ) -> None:
         message_type = message.message_type
 
@@ -153,6 +159,7 @@ class PdelayAnalyzer:
                     sequence=message.sequence_id,
                     timestamp=timestamp,
                     request_timestamp=timestamp,
+                    request_timestamp_ns=timestamp_ns,
                     request_ingress_ns=message.origin_timestamp_ns,
                 )
             )
@@ -245,6 +252,7 @@ class PdelayAnalyzer:
             matched.response_two_step = message.two_step
             matched.response_receipt_timestamp_ns = message.request_receipt_timestamp_ns
             matched.response_timestamp = timestamp
+            matched.response_timestamp_ns = timestamp_ns
             matched.response_correction_ns = message.correction_field_ns
             # One-step responses can be evaluated immediately; two-step
             # responses wait for the follow-up that carries responseOrigin.
@@ -414,6 +422,44 @@ class PdelayAnalyzer:
                 )
             )
 
+    def latest_path_delay_ns(
+        self,
+        domain: int,
+        clock_identity: bytes,
+        before_ns: Optional[int] = None,
+    ) -> Optional[float]:
+        """Most recent path-delay estimate involving ``clock_identity``.
+
+        Used to turn a Sync/Follow_Up raw offset into a path-delay corrected
+        slave-master offset.  Measurements taken after ``before_ns`` (capture
+        clock) are ignored so the estimate only uses delay measured before the
+        Sync arrived.
+        """
+
+        best: Optional[PdelayMeasurement] = None
+        for (state_domain, _requester), state in self.states.items():
+            if state_domain != domain:
+                continue
+            for measurement in state.measurements:
+                if measurement.propagation_delay_ns is None:
+                    continue
+                if clock_identity not in (
+                    measurement.requester_clock_identity,
+                    measurement.responder_clock_identity,
+                ):
+                    continue
+                if (
+                    before_ns is not None
+                    and measurement.t4_ns is not None
+                    and measurement.t4_ns > before_ns
+                ):
+                    continue
+                if best is None or (
+                    measurement.t4_ns or 0
+                ) >= (best.t4_ns or 0):
+                    best = measurement
+        return best.propagation_delay_ns if best is not None else None
+
     def _maybe_emit_measurement(
         self,
         domain: int,
@@ -447,8 +493,10 @@ class PdelayAnalyzer:
         if matched.response_two_step and not matched.followup_seen:
             return
 
-        t1_capture_ns = round(matched.request_timestamp * 1_000_000_000)
-        t4_capture_ns = round(
+        t1_capture_ns = matched.request_timestamp_ns or round(
+            matched.request_timestamp * 1_000_000_000
+        )
+        t4_capture_ns = matched.response_timestamp_ns or round(
             (matched.response_timestamp or matched.timestamp) * 1_000_000_000
         )
         t2 = matched.response_receipt_timestamp_ns

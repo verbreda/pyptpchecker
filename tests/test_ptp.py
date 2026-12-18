@@ -1028,6 +1028,192 @@ class PdelayMeasurementTests(unittest.TestCase):
         self.assertEqual(seen[0].sequence_id, 0)
 
 
+class SyncOffsetTests(unittest.TestCase):
+    def _sync(self, ts, seq, *, domain=0, clock=MASTER, port=1, two_step=True):
+        flags = PTP_FLAG_TWO_STEP if two_step else 0
+        return ethernet_frame(
+            ptp_payload(
+                SYNC,
+                clock_identity=clock,
+                domain=domain,
+                sequence_id=seq,
+                port_number=port,
+                flags=flags,
+            )
+        ), ts
+
+    def _follow_up(self, ts, seq, origin_ns, *, domain=0, clock=MASTER,
+                   port=1, correction_raw=0):
+        return ethernet_frame(
+            ptp_payload(
+                FOLLOW_UP,
+                clock_identity=clock,
+                domain=domain,
+                sequence_id=seq,
+                port_number=port,
+                correction_raw=correction_raw,
+                origin_timestamp_ns=origin_ns,
+            )
+        ), ts
+
+    def _pdelay_exchange(self, stats, base_ts):
+        # requester MASTER -> responder OTHER, 400 ns delay.
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    PDELAY_REQ,
+                    clock_identity=MASTER,
+                    sequence_id=0,
+                )
+            ),
+            DLT_EN10MB,
+            base_ts,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    PDELAY_RESP,
+                    clock_identity=OTHER,
+                    sequence_id=0,
+                    port_number=2,
+                    flags=PTP_FLAG_TWO_STEP,
+                    requesting_clock_identity=MASTER,
+                    requesting_port_number=1,
+                    origin_timestamp_ns=5_000_000_000,
+                )
+            ),
+            DLT_EN10MB,
+            base_ts + 0.000001,
+        )
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    PDELAY_RESP_FOLLOW_UP,
+                    clock_identity=OTHER,
+                    sequence_id=0,
+                    port_number=2,
+                    requesting_clock_identity=MASTER,
+                    requesting_port_number=1,
+                    origin_timestamp_ns=5_000_000_200,
+                )
+            ),
+            DLT_EN10MB,
+            base_ts + 0.000002,
+        )
+
+    def test_raw_offset_without_path_delay(self):
+        stats = PtpStats()
+        for frame, ts in (
+            self._sync(10.000001, 0),
+            self._follow_up(10.001, 0, 10_000_000_000),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(11.0)
+
+        offsets = stats.sync_offsets
+        self.assertEqual(len(offsets), 1)
+        self.assertEqual(offsets[0].raw_offset_ns, 1_000.0)
+        self.assertEqual(offsets[0].offset_ns, 1_000.0)
+        self.assertFalse(offsets[0].path_delay_used)
+
+    def test_offset_subtracts_path_delay(self):
+        stats = PtpStats()
+        self._pdelay_exchange(stats, 1.0)
+        self.assertEqual(
+            stats.pdelay_measurements[0].propagation_delay_ns, 400.0
+        )
+        for frame, ts in (
+            self._sync(10.0000009, 0),
+            self._follow_up(10.001, 0, 10_000_000_000),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(11.0)
+
+        measurement = stats.sync_offsets[0]
+        self.assertEqual(measurement.raw_offset_ns, 900.0)
+        self.assertEqual(measurement.path_delay_ns, 400.0)
+        self.assertEqual(measurement.offset_ns, 500.0)
+        self.assertTrue(measurement.path_delay_used)
+
+    def test_offset_ignores_path_delay_measured_later(self):
+        stats = PtpStats()
+        for frame, ts in (
+            self._sync(10.0000009, 0),
+            self._follow_up(10.001, 0, 10_000_000_000),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        self._pdelay_exchange(stats, 20.0)
+        stats.finalize(21.0)
+
+        measurement = stats.sync_offsets[0]
+        self.assertFalse(measurement.path_delay_used)
+        self.assertEqual(measurement.offset_ns, 900.0)
+
+    def test_offset_subtracts_correction(self):
+        stats = PtpStats()
+        for frame, ts in (
+            self._sync(10.000001, 0),
+            self._follow_up(
+                10.001,
+                0,
+                10_000_000_000,
+                correction_raw=100 * 65536,  # 100 ns
+            ),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(11.0)
+        self.assertEqual(stats.sync_offsets[0].offset_ns, 900.0)
+
+    def test_offset_callback(self):
+        seen = []
+        stats = PtpStats(on_sync_offset=seen.append)
+        for frame, ts in (
+            self._sync(1.000001, 0),
+            self._follow_up(1.001, 0, 1_000_000_000),
+        ):
+            stats.add_frame(frame, DLT_EN10MB, ts)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].offset_ns, 1_000.0)
+
+    def test_offset_domain_isolation(self):
+        stats = PtpStats()
+        for domain in (0, 1):
+            for frame, ts in (
+                self._sync(10.000001 + domain * 10, 0, domain=domain),
+                self._follow_up(
+                    10.001 + domain * 10,
+                    0,
+                    10_000_000_000 + domain * 10_000_000_000,
+                    domain=domain,
+                ),
+            ):
+                stats.add_frame(frame, DLT_EN10MB, ts)
+        stats.finalize(30.0)
+
+        offsets = stats.sync_offsets
+        self.assertEqual(len(offsets), 2)
+        self.assertEqual(sorted(m.domain for m in offsets), [0, 1])
+        self.assertEqual(offsets[0].offset_ns, 1_000.0)
+        self.assertEqual(offsets[1].offset_ns, 1_000.0)
+
+    def test_no_offset_without_follow_up_timestamp(self):
+        stats = PtpStats()
+        stats.add_frame(self._sync(1.0, 0)[0], DLT_EN10MB, 1.0)
+        stats.add_frame(
+            ethernet_frame(
+                ptp_payload(
+                    FOLLOW_UP,
+                    clock_identity=MASTER,
+                    sequence_id=0,
+                )
+            ),
+            DLT_EN10MB,
+            1.001,
+        )
+        stats.finalize(2.0)
+        self.assertEqual(stats.sync_offsets, [])
+
+
 class TimingTests(unittest.TestCase):
     def _add(
         self,

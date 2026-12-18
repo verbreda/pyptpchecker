@@ -65,6 +65,9 @@ class Packet:
     timestamp: float
     data: bytes
     wire_len: int
+    # Exact capture timestamp in integers; ``timestamp`` is a float convenience
+    # view that cannot represent nanosecond precision at epoch-scale seconds.
+    timestamp_ns: int = 0
 
 
 @dataclass(frozen=True)
@@ -368,14 +371,20 @@ class Capture:
             captured_len = header.contents.caplen
             payload = ctypes.string_at(data, captured_len) if captured_len else b""
             if self.tstamp_precision == PCAP_TSTAMP_PRECISION_NANO:
-                fraction = header.contents.ts.tv_usec / 1_000_000_000.0
+                timestamp_ns = (
+                    header.contents.ts.tv_sec * 1_000_000_000
+                    + header.contents.ts.tv_usec
+                )
             else:
-                fraction = header.contents.ts.tv_usec / 1_000_000.0
-            timestamp = header.contents.ts.tv_sec + fraction
+                timestamp_ns = (
+                    header.contents.ts.tv_sec * 1_000_000_000
+                    + header.contents.ts.tv_usec * 1_000
+                )
             return Packet(
-                timestamp=timestamp,
+                timestamp=timestamp_ns / 1_000_000_000.0,
                 data=payload,
                 wire_len=header.contents.len,
+                timestamp_ns=timestamp_ns,
             )
         if result == 0:
             return None

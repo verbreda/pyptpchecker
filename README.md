@@ -172,6 +172,7 @@ pyptpchecker -i eth0 --filter "ether proto 0x88f7"
     --tolerance PCT     timing deviation tolerance (default 25%)
     --strict            exit with status 1 if any check fails
     --show-pdelay       print per-exchange propagation delay / rate ratio
+    --show-offset       print per-pair slave-master clock offset
 -j, --json              machine readable JSON output
     --no-color          disable ANSI colors
 -q, --quiet             omit banner, source and summary lines
@@ -418,7 +419,48 @@ Pdelay 00:1b:21:ff:fe:aa:bb:cc port 1 -> 00:1b:21:ff:fe:dd:ee:ff port 1 seq 1 (d
 
 The per-clock table also shows a `Pdelay measurements` line, and JSON includes
 `pdelay_measurements` at both capture and clock level with the estimated
-nanosecond delay, rate ratio and the `t1`..`t4` values.
+nanosecond delay, rate ratio and the `t1`..`t4` values.  Likewise,
+`sync_offset` carries the slave-master offset estimates for matched
+Sync/Follow_Up pairs.
+
+## Sync/Follow_Up slave-master offset
+
+For every matched two-step `Sync`/`Sync Follow_Up` pair (same clock identity,
+port and sequence id, same domain), `pyptpchecker` estimates the slave-master
+clock offset:
+
+```
+offset = t2 - t1 - correctionField - pathDelay
+```
+
+- `t1` is the `preciseOriginTimestamp` carried by the Follow_Up (master clock)
+- `t2` is the capture timestamp of the Sync frame (capture/slave clock)
+- `correctionField` is the Follow_Up correction field (transparent-clock
+  residence time), when present
+- `pathDelay` is the most recent peer-delay estimate for the same link, taken
+  from a completed Pdelay exchange **before** the Sync arrived (the same
+  value printed by `--show-pdelay`)
+
+`--show-offset` prints one line per pair while the capture is processed:
+
+```
+Offset sync 00:1b:21:ff:fe:aa:bb:cc port 1 seq 0 (domain 0): slave-master offset 500.0 ns (path delay 400.0 ns)
+```
+
+If no Pdelay measurement is available yet, the line reports the raw offset and
+`path delay unknown`.  The per-clock table shows a `Sync offset: measured`
+summary, and JSON contains `sync_offset` at capture and clock level with the
+raw offset, correction, path delay and final offset, plus `t1`/`t2` in
+nanoseconds.
+
+As with the Pdelay estimate, `t2` is a capture timestamp: the result is the
+offset between the **capturing host's clock** and the master.  It is only a
+true slave-master offset when the capture is taken on the slave with
+hardware timestamps and the slave's clock is PTP-disciplined to that master;
+otherwise it is simply the offset between the capturing clock and the master
+(which may be days or years if the master uses a free-running timescale).
+Nanosecond pcap precision is preserved, so sub-microsecond offsets can be
+resolved when the capture provides them.
 
 ## Per-port validation and protocol checks
 

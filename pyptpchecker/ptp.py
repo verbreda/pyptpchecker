@@ -24,6 +24,7 @@ from .analysis import (
     PdelayTimestampState,
     PdelayTwoStepState,
     SyncAnalyzer,
+    SyncOffsetMeasurement,
     SyncState,
 )
 from .config import AnalysisConfig
@@ -186,6 +187,7 @@ class PtpStats:
         tolerance: float = INTERVAL_TOLERANCE,
         config: Optional[AnalysisConfig] = None,
         on_pdelay_measurement=None,
+        on_sync_offset=None,
     ) -> None:
         if config is None:
             config = AnalysisConfig(
@@ -225,9 +227,15 @@ class PtpStats:
         self.last_timestamp: Optional[float] = None
 
         self.header = HeaderAnalyzer()
-        self.sync_analyzer = SyncAnalyzer(config)
+        # Pdelay analyzer first: the Sync analyzer uses its path-delay
+        # estimates to correct the slave-master offset.
         self.pdelay_analyzer = PdelayAnalyzer(
             config, on_measurement=on_pdelay_measurement
+        )
+        self.sync_analyzer = SyncAnalyzer(
+            config,
+            path_delay_lookup=self.pdelay_analyzer.latest_path_delay_ns,
+            on_offset=on_sync_offset,
         )
         self.announce_analyzer = AnnounceAnalyzer(config)
 
@@ -304,6 +312,25 @@ class PtpStats:
         return out
 
     @property
+    def sync_offsets(self) -> List[SyncOffsetMeasurement]:
+        """Slave-master offset estimates for all matched Sync/Follow_Up pairs."""
+        out: List[SyncOffsetMeasurement] = []
+        for state in self.sync_analyzer.states.values():
+            out.extend(state.offsets)
+        return out
+
+    def sync_offsets_for(
+        self, clock_identity: bytes
+    ) -> List[SyncOffsetMeasurement]:
+        """Offset estimates for Sync/Follow_Up pairs sent by a given clock."""
+        out: List[SyncOffsetMeasurement] = []
+        for (domain, clock), state in self.sync_analyzer.states.items():
+            if clock != clock_identity:
+                continue
+            out.extend(state.offsets)
+        return out
+
+    @property
     def announce(self) -> Dict[Tuple[int, bytes, int], AnnounceState]:
         return self.announce_analyzer.states
 
@@ -323,8 +350,21 @@ class PtpStats:
     def announce_protocol_error_count(self) -> int:
         return self.announce_analyzer.protocol_error_count
 
-    def add_frame(self, frame: bytes, linktype: int, timestamp: float) -> None:
-        """Parse one captured frame and update the counters."""
+    def add_frame(
+        self,
+        frame: bytes,
+        linktype: int,
+        timestamp: float,
+        timestamp_ns: Optional[int] = None,
+    ) -> None:
+        """Parse one captured frame and update the counters.
+
+        ``timestamp_ns`` carries the exact integer capture timestamp when the
+        caller has one (float seconds cannot represent nanoseconds at epoch
+        scale); it defaults to ``timestamp`` converted to nanoseconds.
+        """
+        if timestamp_ns is None:
+            timestamp_ns = round(timestamp * 1_000_000_000)
 
         self.frames += 1
         if self.first_timestamp is None or timestamp < self.first_timestamp:
@@ -359,11 +399,13 @@ class PtpStats:
                 self.unsupported_version += 1
                 return
 
-            self._add_message(message, timestamp)
+            self._add_message(message, timestamp, timestamp_ns)
         finally:
             self._finalize_timeouts(timestamp)
 
-    def _add_message(self, message: PtpMessage, timestamp: float) -> None:
+    def _add_message(
+        self, message: PtpMessage, timestamp: float, timestamp_ns: int = 0
+    ) -> None:
         self.ptp_messages += 1
         self.by_type[message.message_type] += 1
 
@@ -419,10 +461,18 @@ class PtpStats:
 
         # Delegate to analyzers. They are responsible for per-port behavior.
         self.sync_analyzer.observe(
-            message, timestamp, previous_sequence, previous_timestamp
+            message,
+            timestamp,
+            previous_sequence,
+            previous_timestamp,
+            timestamp_ns=timestamp_ns,
         )
         self.pdelay_analyzer.observe(
-            message, timestamp, previous_sequence, previous_timestamp
+            message,
+            timestamp,
+            previous_sequence,
+            previous_timestamp,
+            timestamp_ns=timestamp_ns,
         )
 
         # Keep back-compat counters mirrored.

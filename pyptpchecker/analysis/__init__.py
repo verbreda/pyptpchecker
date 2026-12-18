@@ -9,7 +9,7 @@ from .pdelay import (
     PdelayTimestampState,
     PdelayTwoStepState,
 )
-from .sync import SyncAnalyzer, SyncState
+from .sync import SyncAnalyzer, SyncOffsetMeasurement, SyncState
 
 __all__ = [
     "AnnounceAnalyzer",
@@ -22,5 +22,6 @@ __all__ = [
     "PdelayTimestampState",
     "PdelayTwoStepState",
     "SyncAnalyzer",
+    "SyncOffsetMeasurement",
     "SyncState",
 ]

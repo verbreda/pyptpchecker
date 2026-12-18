@@ -484,6 +484,30 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
                 pal.green(f"  Pdelay measurements: OK ({', '.join(parts)})")
             )
 
+        offsets = stats.sync_offsets_for(clock.clock_identity)
+        if offsets:
+            summary = _sync_offset_stats(offsets)
+            parts = [_counted(summary["count"], "exchange")]
+            if summary["last_offset_ns"] is not None:
+                parts.append(
+                    f"last {summary['last_offset_ns']:.1f} ns"
+                )
+            if summary["mean_offset_ns"] is not None:
+                parts.append(
+                    f"mean {summary['mean_offset_ns']:.1f} ns"
+                )
+            if summary["path_delay_used"]:
+                parts.append(
+                    f"{summary['path_delay_used']} path-delay corrected"
+                )
+            else:
+                parts.append("path delay unknown")
+            lines.append(
+                pal.green(
+                    f"  Sync offset: measured ({', '.join(parts)})"
+                )
+            )
+
         # Announce checks (per domain+clock+port states for this clock).
         announce_states = [
             (key, state)
@@ -515,6 +539,61 @@ def format_table(stats: PtpStats, palette: Optional[Palette] = None) -> str:
         lines.append("")
 
     return "\n".join(line.rstrip() for line in lines).rstrip()
+
+
+def format_sync_offset(measurement, palette: Optional[Palette] = None) -> str:
+    """One line describing a Sync/Follow_Up slave-master offset estimate."""
+
+    pal = palette or Palette(False)
+    clock = format_clock_identity(measurement.clock_identity)
+    offset = measurement.offset_ns
+    offset_text = f"{offset:.1f} ns" if offset is not None else "n/a"
+    if measurement.path_delay_used:
+        detail = f"path delay {measurement.path_delay_ns:.1f} ns"
+    else:
+        detail = f"path delay unknown, raw offset {measurement.raw_offset_ns:.1f} ns"
+    if measurement.correction_ns:
+        detail += f", correction {measurement.correction_ns:.1f} ns"
+    return (
+        f"Offset sync {pal.cyan(clock)} port {measurement.port_number}"
+        f" seq {measurement.sequence_id} (domain {measurement.domain}):"
+        f" slave-master offset {offset_text} ({detail})"
+    )
+
+
+def _sync_offset_stats(offsets: List[object]) -> Dict[str, Any]:
+    values = [m.offset_ns for m in offsets if m.offset_ns is not None]
+    return {
+        "count": len(offsets),
+        "mean_offset_ns": round(sum(values) / len(values), 3) if values else None,
+        "last_offset_ns": round(values[-1], 3) if values else None,
+        "path_delay_used": sum(1 for m in offsets if m.path_delay_used),
+    }
+
+
+def _sync_offset_dict(measurement) -> Dict[str, Any]:
+    return {
+        "domain": measurement.domain,
+        "master_clock_identity": format_clock_identity(
+            measurement.clock_identity
+        ),
+        "master_port_number": measurement.port_number,
+        "sequence_id": measurement.sequence_id,
+        "sync_timestamp_ns": measurement.sync_timestamp_ns,
+        "origin_timestamp_ns": measurement.origin_timestamp_ns,
+        "correction_ns": round(measurement.correction_ns, 3),
+        "raw_offset_ns": round(measurement.raw_offset_ns, 3),
+        "path_delay_ns": (
+            round(measurement.path_delay_ns, 3)
+            if measurement.path_delay_ns is not None
+            else None
+        ),
+        "offset_ns": (
+            round(measurement.offset_ns, 3)
+            if measurement.offset_ns is not None
+            else None
+        ),
+    }
 
 
 def format_pdelay_measurement(
@@ -894,6 +973,13 @@ def stats_as_dict(
                     ],
                 }
 
+        offsets = stats.sync_offsets_for(clock.clock_identity)
+        if offsets:
+            entry["sync_offset"] = {
+                **_sync_offset_stats(offsets),
+                "exchanges": [_sync_offset_dict(m) for m in offsets],
+            }
+
         pdelay_two_step = stats.pdelay_two_step.get(
             clock.clock_identity
         )
@@ -1117,6 +1203,7 @@ def stats_as_dict(
         "pdelay_measurements": _pdelay_measurement_stats(
             stats.pdelay_measurements
         ),
+        "sync_offset": _sync_offset_stats(stats.sync_offsets),
         "pdelay_timing": {
             "intervals": stats.pdelay_interval_count,
             "interval_target": stats.pdelay_interval,

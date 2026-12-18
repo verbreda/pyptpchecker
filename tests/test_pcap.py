@@ -144,7 +144,12 @@ class CaptureFileTests(unittest.TestCase):
         with Capture.open_offline(str(path)) as capture:
             self.assertEqual(capture.datalink_name, "LINUX_SLL2")
             for packet in _read_all(capture):
-                stats.add_frame(packet.data, capture.linktype, packet.timestamp)
+                stats.add_frame(
+                packet.data,
+                capture.linktype,
+                packet.timestamp,
+                packet.timestamp_ns,
+            )
 
         self.assertEqual(stats.ptp_messages, 3)
         self.assertEqual(stats.non_ptp, 0)
@@ -166,7 +171,12 @@ class CaptureFileTests(unittest.TestCase):
 
         self.assertEqual(len(packets), 3)
         for packet in packets:
-            stats.add_frame(packet.data, capture.linktype, packet.timestamp)
+            stats.add_frame(
+                packet.data,
+                capture.linktype,
+                packet.timestamp,
+                packet.timestamp_ns,
+            )
         self.assertEqual(stats.ptp_messages, 2)
         self.assertEqual(stats.non_ptp, 1)
 

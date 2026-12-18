@@ -48,3 +48,11 @@ Pdelay measurement accuracy
   falling back to host timestamps when unsupported.
 - Detect non-requester capture viewpoints (mirror/SPAN) and mark estimates as
   unavailable rather than reporting inflated values.
+
+Sync offset
+- Handle one-step Sync (originTimestamp in the Sync itself) without a Follow_Up.
+- Let the user supply the local/slave port identity so offsets can be attributed
+  to a specific clock port instead of "the capturing host".
+- Discard/flag offset estimates when the capturing clock's timescale is not the
+  PTP timescale (e.g. capture base differs from the master by an implausible
+  amount), or optionally print the capture clock's raw epoch difference.

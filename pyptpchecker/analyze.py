@@ -47,7 +47,12 @@ def analyze_capture(
                 if capture.offline:
                     break
                 continue
-            stats.add_frame(packet.data, capture.linktype, packet.timestamp)
+            stats.add_frame(
+                packet.data,
+                capture.linktype,
+                packet.timestamp,
+                packet.timestamp_ns,
+            )
             if on_packet is not None:
                 on_packet(packet, stats)
             if count and stats.ptp_messages >= count:
