@@ -1241,7 +1241,7 @@ class CliTests(unittest.TestCase):
     def test_version(self) -> None:
         code, stdout, stderr = _run(["--version"])
         self.assertEqual(code, 0)
-        self.assertIn("pyptpchecker 0.1.0", stdout)
+        self.assertIn("pyptpchecker 0.2.0", stdout)
 
     def test_live_capture_path_with_fake_handle(self) -> None:
         frames = [

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyptpchecker"
-version = "0.1.0"
+version = "0.2.0"
 description = "Layer-2 PTP (gPTP / IEEE 1588-2008) packet checker using libpcap"
 readme = "README.md"
 requires-python = ">=3.9"

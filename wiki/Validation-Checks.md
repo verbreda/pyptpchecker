@@ -34,11 +34,14 @@ filter with `--domain`.
 - Two-step Sync (flag set) requires a Follow_Up from the same clock/port and
   sequence within `--follow-up-timeout` (default 10 ms).
 - One-step Sync must not have a Follow_Up.
-- `preciseOriginTimestamp` in successive Follow_Ups advances by roughly the
-  Sync interval detected from `logMessageInterval`, accounting for one 48-bit
-  timestamp wrap.
-- A Follow_Up whose timestamp moves backwards (not a legitimate wrap) is
-  reported as `sync_follow_up_origin_negative`.
+- A one-step Sync may carry a non-zero `originTimestamp`; when present,
+  pyptpchecker computes a Sync offset measurement from the Sync itself (no
+  Follow_Up required) and checks originTimestamp interval continuity.
+- `preciseOriginTimestamp` in successive Follow_Ups (or one-step Sync origins)
+  advances by roughly the Sync interval detected from `logMessageInterval`,
+  accounting for one 48-bit timestamp wrap.
+- A Follow_Up/Sync origin whose timestamp moves backwards (not a legitimate
+  wrap) is reported as `sync_follow_up_origin_negative`.
 
 ## Peer delay (Pdelay)
 
@@ -68,6 +71,17 @@ filter with `--domain`.
 
 Announce header fields also participate in the per-clock header consistency
 check.
+
+## BMCA / master role (domain 0)
+
+When Announce BMCA fields are present, pyptpchecker selects the domain-0 master
+from Announce dataset fields (`priority1`, `clockClass`, `clockAccuracy`,
+`offsetScaledLogVariance`, `priority2`, grandmaster identity, `stepsRemoved`).
+
+- **FAIL** if a clock other than the selected master transmits Sync/Follow_Up
+  on domain 0.
+- **SKIP/WARN** when no BMCA dataset is available (warning if Sync/Follow_Up
+  traffic is present but no master can be selected).
 
 ## Message structure
 

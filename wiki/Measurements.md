@@ -35,15 +35,17 @@ JSON exposes `pdelay_measurements` at capture and clock level with `t1_ns` …
 
 ## Sync/Follow_Up slave-master offset
 
-For each matched two-step Sync/Follow_Up pair:
+For each matched two-step Sync/Follow_Up pair, or a one-step Sync carrying a
+non-zero `originTimestamp`:
 
 ```
 offset = t2 - t1 - correctionField - pathDelay
 ```
 
-- `t1` — `preciseOriginTimestamp` from the Follow_Up (master clock)
+- `t1` — `preciseOriginTimestamp`/`originTimestamp` from Follow_Up or
+  one-step Sync (master clock)
 - `t2` — capture timestamp of the Sync (capturing/slave clock)
-- `correctionField` — Follow_Up correction (TC residence)
+- `correctionField` — Follow_Up/Sync correction (TC residence)
 - `pathDelay` — the most recent Pdelay estimate for the same link measured
   before the Sync arrived; if none is available the raw offset is reported as
   `path delay unknown`
@@ -77,6 +79,8 @@ asymmetrically so.
   delay estimate.
 - Measurement sanity is checked as warnings: negative or absurd path delay,
   implausible rate ratio (retained as `rate_ratio_raw` but ignored for the
-  delay), and sudden consecutive Sync-offset jumps. Thresholds live in
-  `AnalysisConfig` (`max_path_delay_ns`, `max_offset_step_ns`,
-  `rate_ratio_min/max`).
+  delay), and sudden consecutive Sync-offset jumps. Implausible/causally
+  impossible pdelay estimates (negative, over `max_path_delay_ns`, or
+  turnaround > round trip) are **suppressed** (not used for Sync offset
+  correction) and reported as warnings. Thresholds live in `AnalysisConfig`
+  (`max_path_delay_ns`, `max_offset_step_ns`, `rate_ratio_min/max`).

@@ -6,8 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Added
 
+- BMCA master-role validation on domain 0: selects the master from Announce
+  dataset fields (`priority1`, `clockClass`, `clockAccuracy`,
+  `offsetScaledLogVariance`, `priority2`, GM identity, `stepsRemoved`) and
+  fails when a non-selected clock transmits Sync/Follow_Up.
+- One-step Sync offset support: when a one-step Sync carries a non-zero
+  `originTimestamp`, compute slave-master offset (and origin-interval checks)
+  without requiring a Follow_Up.
 - End-of-run results checklist (default) with `PASS` / `FAIL` / `SKIP` rows
   grouped by criterion, a verdict and failed-check summary, and a
   machine-readable `results` block in JSON.
@@ -46,6 +55,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Implausible/causally impossible pdelay estimates (negative, over
+  `max_path_delay_ns`, or turnaround > round trip / negative) are suppressed
+  so they are not reported as usable path delay or applied to Sync offset
+  correction; they are reported as warnings with the suppressed value.
+- Global result checks are derived from per-clock `ClockReport`/`CheckResult`
+  data, avoiding duplicate aggregate recomputation.
 - Nominal Sync/Pdelay/Announce intervals are auto-detected from the
   `logMessageInterval` field (`2^logMessageInterval`) instead of assuming the
   hard-coded defaults. The detected interval and its source are reported in

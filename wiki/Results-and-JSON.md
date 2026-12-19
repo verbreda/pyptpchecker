@@ -35,6 +35,13 @@ Sync / Follow_Up
 The verdict matches the JSON `result` field, so `--strict` provides the CI exit
 status.
 
+## BMCA / master role
+
+The checklist includes a `BMCA / master role` group when domain-0 Sync/Announce
+traffic is present. It reports the BMCA-selected domain-0 master (from Announce
+dataset fields) and fails if a non-selected clock transmits Sync/Follow_Up on
+domain 0.
+
 ## `--debug`
 
 Adds a `Diagnostics` section after the checklist:
